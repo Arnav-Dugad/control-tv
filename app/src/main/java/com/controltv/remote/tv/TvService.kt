@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Process
 import android.util.Log
 import androidx.core.content.edit
 import com.controltv.remote.R
@@ -91,6 +92,7 @@ class TvService : Service() {
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "controltv:link").apply { acquire() }
         TvState.load(this)
         scope.launch { listen() }
+        scope.launch { restartIfStuck() }
         scope.launch {
             while (isActive) {
                 delay(UPDATE_EVERY_MS)
@@ -103,6 +105,21 @@ class TvService : Service() {
         scope.cancel()
         wakeLock?.release()
         super.onDestroy()
+    }
+
+    /** Nobody may be near the TV to help, so if the link stays down while the internet works, start afresh. */
+    private suspend fun restartIfStuck() {
+        val prefs = getSharedPreferences("service", MODE_PRIVATE)
+        var stuck = 0
+        while (true) {
+            delay(30_000)
+            stuck = if (LinkNode.isStuck()) stuck + 1 else 0
+            val sinceLast = System.currentTimeMillis() - prefs.getLong("restarted", 0)
+            if (stuck < 3 || TvState.screenOpen || sessions.get() > 0 || sinceLast in 0..RESTART_SPACING_MS) continue
+            Log.w(TAG, "The link is stuck, restarting")
+            prefs.edit(commit = true) { putLong("restarted", System.currentTimeMillis()) }
+            Process.killProcess(Process.myPid()) // Android starts the service again
+        }
     }
 
     private suspend fun listen() {
@@ -157,7 +174,7 @@ class TvService : Service() {
         when (stream.recv().readExact(1u)[0]) {
             Ask.PAIR -> if (!pair(connection, phone, stream)) { stream.send().writeAll(byteArrayOf(Ask.NO)); stream.send().finish() }
             Ask.STATUS -> {
-                val status = JSONObject().put("debugging", ports.debugging() != null).put("selfManaged", ports.selfManaged)
+                val status = JSONObject().put("debugging", ports.debugging() != null).put("selfManaged", ports.selfManaged && packageManager.canRequestPackageInstalls())
                 stream.send().writeAll(byteArrayOf(Ask.YES) + status.toString().toByteArray())
                 stream.send().finish()
             }
@@ -201,6 +218,7 @@ class TvService : Service() {
     companion object {
         private const val TAG = "TvService"
         private const val CHANNEL = "link"
+        private const val RESTART_SPACING_MS = 3 * 60 * 1000L
         private const val UPDATE_EVERY_MS = 12 * 60 * 60 * 1000L
 
         fun isTv(context: Context) = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)

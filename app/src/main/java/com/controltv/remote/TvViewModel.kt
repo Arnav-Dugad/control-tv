@@ -375,12 +375,15 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Once, after the first connection: lets the TV app turn debugging back on after a restart, and update itself. */
+    /**
+     * Lets the TV app turn debugging back on after a restart, and update itself. Android would only save the second
+     * permission to disk later, and lose it if the TV restarted before that.
+     */
     private fun letTvManageItself() {
         val k = kadb ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                k.shell("pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS; appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow")
+                k.shell("pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS; appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow; appops write-settings")
             }.onSuccess { if (it.exitCode != 0) Log.w(TAG, "TV app setup: ${it.allOutput}") }.onFailure { Log.w(TAG, "TV app setup failed", it) }
         }
     }

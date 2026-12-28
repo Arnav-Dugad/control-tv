@@ -121,6 +121,12 @@ object LinkNode {
         }
     }
 
+    /** True when phones cannot reach this device although its internet works. */
+    suspend fun isStuck(): Boolean {
+        val online = endpoint?.let { e -> runCatching { !e.isClosed() && e.homeRelayStatus().any { it.isConnected } }.getOrDefault(false) } ?: false
+        return !online && nearest(RelayMode.defaultMode().relayMap()) != null
+    }
+
     private fun secretKey(app: Context): ByteArray {
         val store = EncryptedKeyStore(app, "link_identity")
         return store.readPrivateKeyPem() ?: SecretKey.generate().toBytes().also(store::writePrivateKeyPemAtomic)
