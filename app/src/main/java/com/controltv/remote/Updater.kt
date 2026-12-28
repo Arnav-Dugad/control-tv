@@ -75,6 +75,14 @@ object Updater {
         if (idle && !needsConfirmation && state is Update.Ready && context.packageManager.canRequestPackageInstalls()) install(context)
     }
 
+    /** For the TV, where nobody opens the app for months: updates while the screen is closed and nothing is connected. */
+    suspend fun updateUnattended(context: Context, idle: () -> Boolean) = withContext(Dispatchers.Main) {
+        if (visible) return@withContext
+        check(context, asked = false)
+        job?.join()
+        if (!visible && idle()) onHidden(context, idle = true)
+    }
+
     fun check(context: Context, asked: Boolean) {
         val app = context.applicationContext
         if (job?.isActive == true || state is Update.Installing) return

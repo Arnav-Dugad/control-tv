@@ -69,7 +69,7 @@ fun HomeScreen(vm: TvViewModel, shared: SharedTransitionScope, scope: AnimatedVi
                     Row(Modifier.padding(start = 6.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(tv.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(tv.host, color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(if (tv.link != null) "Private link" else tv.host, color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         RoundIcon(R.drawable.ic_tune, "Edit ${tv.name}") { editing = tv }
                     }

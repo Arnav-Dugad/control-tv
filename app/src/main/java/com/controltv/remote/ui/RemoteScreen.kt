@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.controltv.remote.Link
 import com.controltv.remote.R
 import com.controltv.remote.TvViewModel
+import com.controltv.remote.link.PhoneLink
 import com.controltv.remote.data.Tv
 import com.controltv.remote.scrcpy.TvApp
 import kotlinx.coroutines.delay
@@ -131,7 +132,7 @@ private fun LinkStatus(vm: TvViewModel) {
         })
         Spacer(Modifier.width(8.dp))
         val label = when (link) {
-            is Link.On -> (if (link.encrypted) "Private tunnel" else "Home network") + (vm.latencyMs?.let { "  $it ms" } ?: "")
+            is Link.On -> (if (link.encrypted) { if (PhoneLink.relayed == true) "Private link, relayed" else "Private link" } else "Home network") + (vm.latencyMs?.let { "  $it ms" } ?: "")
             is Link.Connecting -> "Connecting"
             else -> "Not connected"
         }

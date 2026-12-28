@@ -19,8 +19,10 @@ android {
         applicationId = "com.controltv.remote"
         minSdk = 34 // Android 14
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2"
+        // Phones and TVs use ARM. Build with -Pemulator to add the processors emulators use.
+        ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a") + if (providers.gradleProperty("emulator").isPresent) listOf("x86", "x86_64") else emptyList()
         buildConfigField("String", "UPDATE_REPO", "\"Arnav-Dugad/control-tv\"")
     }
 
@@ -46,8 +48,10 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     packaging.dex.useLegacyPackaging = true // compressed, so updates download faster
+    packaging.jniLibs.useLegacyPackaging = true
     packaging.resources.merges += "META-INF/LICENSE.md"
     packaging.resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+    packaging.resources.excludes += listOf("win32-*/**", "darwin-*/**", "linux-*/**") // iroh for computers
 }
 
 dependencies {
@@ -58,5 +62,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.flyfishxu:kadb:2.2.0")
+    implementation("computer.iroh:iroh-android:2.0.0")
     testImplementation("junit:junit:4.13.2")
 }

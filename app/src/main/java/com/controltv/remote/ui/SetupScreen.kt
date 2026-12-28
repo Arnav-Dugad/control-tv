@@ -3,7 +3,9 @@ package com.controltv.remote.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
@@ -13,9 +15,11 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -36,32 +40,38 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.controltv.remote.R
 import com.controltv.remote.TvViewModel
 import com.controltv.remote.data.Tv
+import com.controltv.remote.link.NearbyTv
+import com.controltv.remote.link.NotAllowed
+import com.controltv.remote.link.PhoneLink
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.IOException
+import java.net.SocketTimeoutException
 
 private const val TAILSCALE = "com.tailscale.ipn"
 
+private const val DOWNLOAD = "github.com/Arnav-Dugad/control-tv"
+
 @Composable
 fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
-    val pager = rememberPagerState { 4 }
+    val pager = rememberPagerState { 3 }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var name by remember { mutableStateOf("BRAVIA") }
-    var host by remember { mutableStateOf("") }
-    val tunnelOn by produceState(vm.vpnActive()) { while (true) { delay(1500); value = vm.vpnActive() } }
+    var byAddress by remember { mutableStateOf(false) }
     fun go(page: Int) { scope.launch { pager.animateScrollToPage(page, animationSpec = spring(0.9f, 220f)) } }
-    BackHandler(pager.currentPage > 0) { go(pager.currentPage - 1) }
+    fun done(tv: Tv) { vm.save(tv); onClose(); vm.open(tv) }
+    BackHandler(pager.currentPage > 0) { if (byAddress) byAddress = false else go(pager.currentPage - 1) }
 
     Column(
-        Modifier.fillMaxSize().roomLight(Ambient.Idle, Ambient.Idle, 0f, 0.35f + 0.2f * pager.currentPage).safeDrawingPadding().imePadding(),
+        Modifier.fillMaxSize().roomLight(Ambient.Idle, Ambient.Idle, 0f, 0.35f + 0.25f * pager.currentPage).safeDrawingPadding().imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                repeat(4) { i ->
+                repeat(3) { i ->
                     val width by animateDpAsState(if (i == pager.currentPage) 26.dp else 8.dp, spring(0.7f, 400f), label = "dot")
                     val color by animateColorAsState(if (i <= pager.currentPage) Tone.Lamp else Tone.Rim, label = "dot color")
                     Box(Modifier.size(width, 8.dp).clip(CircleShape).background(color))
@@ -69,45 +79,110 @@ fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
             }
             if (canClose) RoundIcon(R.drawable.ic_close, "Close setup", onClick = onClose)
         }
-        Illustration({ pager.currentPage + pager.currentPageOffsetFraction }, Modifier.fillMaxWidth().weight(0.8f, fill = false).heightIn(max = 300.dp).fillMaxHeight())
+        Illustration({ (pager.currentPage + pager.currentPageOffsetFraction) * 1.5f }, Modifier.fillMaxWidth().weight(0.7f, fill = false).heightIn(max = 280.dp).fillMaxHeight())
         HorizontalPager(pager, Modifier.weight(1f)) { page ->
             Column(Modifier.fillMaxSize().widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
                 when (page) {
                     0 -> Page("Your TV, wherever you are", "See its screen and control it from your phone, over a link only your own devices can use.")
                     1 -> {
-                        Page("Link your phone and TV", "Tailscale makes a private, encrypted path between them. Install it on both and sign in with the same account.")
-                        Status(tunnelOn, "Tailscale is on, on this phone", "Tailscale is off on this phone")
-                        QuietButton("Open Tailscale") { openTailscale(context) }
+                        Page("Put Control TV on the TV", "It is the same app. On the TV it only waits for the phones you allow.")
+                        Step(1, "On the TV, install “Downloader” from the Play Store.")
+                        Step(2, "In it, go to $DOWNLOAD and install the latest release.")
+                        Step(3, "Open Control TV on the TV.")
                     }
-                    2 -> {
-                        Page("Let your phone in", "Do this once on the TV:")
-                        Step(1, "Open Settings › System › About.")
-                        Step(2, "Press OK on “Android TV OS build” 7 times.")
-                        Step(3, "In System › Developer options, turn on USB debugging and Wireless debugging.")
-                    }
-                    else -> {
-                        Page("Add your TV", "Open Tailscale on the TV to see its address. It starts with 100. Stay near the TV for this first connection.")
-                        Field(name, { name = it }, "Name")
-                        Field(host, { host = it }, "TV address", placeholder = "100.x.y.z", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-                    }
+                    else -> if (byAddress) ByAddress(vm, ::done) else FindTv(vm, active = pager.currentPage == 2, onAddress = { byAddress = true }, onDone = ::done)
                 }
                 Spacer(Modifier.height(8.dp))
             }
         }
-        val last = pager.currentPage == 3
-        PrimaryButton(
-            if (last) "Connect" else if (pager.currentPage == 0) "Set up" else "Next",
-            Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(horizontal = 26.dp, vertical = 16.dp), !last || host.isNotBlank(),
-        ) {
-            if (!last) go(pager.currentPage + 1)
-            else {
-                val (address, port) = splitPort(host.trim())
-                val tv = Tv(name.trim().ifEmpty { "TV" }, address, port)
-                vm.save(tv)
-                onClose()
-                vm.open(tv)
+        if (pager.currentPage < 2) PrimaryButton(
+            if (pager.currentPage == 0) "Set up" else "It's open on the TV",
+            Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(horizontal = 26.dp, vertical = 16.dp),
+        ) { go(pager.currentPage + 1) }
+    }
+}
+
+/** Lists TVs that have Control TV open, then shows the number to compare with the one on the TV. */
+@Composable
+private fun FindTv(vm: TvViewModel, active: Boolean, onAddress: () -> Unit, onDone: (Tv) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val tvs by produceState(emptyList<NearbyTv>(), active) { if (active) PhoneLink.nearby(context).collect { value = it } }
+    var choice by remember { mutableStateOf<NearbyTv?>(null) }
+    var code by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var typing by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+
+    fun pair(tv: NearbyTv) {
+        choice = tv
+        code = null
+        problem = null
+        scope.launch {
+            try {
+                val name = PhoneLink.pair(context, tv) { code = it }
+                val old = vm.tvs.firstOrNull { it.link == tv.id }
+                onDone(old ?: Tv(name, Tv.LINK + tv.id))
+            } catch (e: IOException) {
+                Log.w("Setup", "Pairing with the TV failed", e)
+                problem = when (e) {
+                    is NotAllowed -> "The TV said no. Open Control TV on the TV, tap its name here, and choose Allow on the TV."
+                    is SocketTimeoutException -> "The TV did not answer. Check that Control TV is open on it and that both are online."
+                    else -> "That did not work. Try again."
+                }
+                choice = null
             }
         }
+    }
+
+    val chosen = choice
+    if (chosen != null) {
+        Page(if (code == null) "Asking ${chosen.name}…" else "Same number on the TV?", if (code == null) "This takes a few seconds." else "If it matches, choose Allow on the TV.")
+        AnimatedVisibility(code != null) {
+            Text(code.orEmpty(), color = Tone.Lamp, style = MaterialTheme.typography.displaySmall.copy(fontSize = 60.sp, lineHeight = 68.sp))
+        }
+        if (code == null) LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = Tone.Raised)
+        return
+    }
+    Page("Choose your TV", "Open Control TV on the TV, on the same Wi-Fi as this phone. You only do this once.")
+    problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
+    tvs.forEach { tv ->
+        Row(
+            Modifier.fillMaxWidth().pressable(onClick = { pair(tv) }).clip(RoundedCornerShape(22.dp)).background(Tone.Surface).padding(20.dp),
+            Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_tv), null, tint = Tone.Lamp)
+            Text(tv.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Icon(painterResource(R.drawable.ic_right), null, tint = Tone.Muted)
+        }
+    }
+    if (tvs.isEmpty()) {
+        LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = Tone.Raised)
+        Text("Looking for your TV…", color = Tone.Muted, style = MaterialTheme.typography.bodyMedium)
+    }
+    if (typing) {
+        val id = PhoneLink.validId(typed.filterNot(Char::isWhitespace))
+        Field(typed, { typed = it }, "TV ID", placeholder = "Shown at the bottom of the TV's screen", keyboard = KeyboardOptions(autoCorrectEnabled = false))
+        PrimaryButton("Connect", Modifier.fillMaxWidth(), id != null) { pair(NearbyTv(id!!, "your TV", emptyList())) }
+    } else QuietButton("Type the TV's ID instead", Modifier.fillMaxWidth()) { typing = true }
+    QuietButton("Use Tailscale or a home address", Modifier.fillMaxWidth(), onClick = onAddress)
+}
+
+/** For a TV without the TV app: reach its debugging service directly by address. */
+@Composable
+private fun ByAddress(vm: TvViewModel, onDone: (Tv) -> Unit) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("BRAVIA") }
+    var host by remember { mutableStateOf("") }
+    val tunnelOn by produceState(vm.vpnActive()) { while (true) { delay(1500); value = vm.vpnActive() } }
+    Page("Add by address", "Turn on USB debugging and Wireless debugging in the TV's Developer options. Away from home, both devices need Tailscale.")
+    Status(tunnelOn, "Tailscale is on, on this phone", "Tailscale is off on this phone")
+    QuietButton("Open Tailscale") { openTailscale(context) }
+    Field(name, { name = it }, "Name")
+    Field(host, { host = it }, "TV address", placeholder = "100.x.y.z", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+    PrimaryButton("Connect", Modifier.fillMaxWidth(), host.isNotBlank()) {
+        val (address, port) = splitPort(host.trim())
+        onDone(Tv(name.trim().ifEmpty { "TV" }, address, port))
     }
 }
 

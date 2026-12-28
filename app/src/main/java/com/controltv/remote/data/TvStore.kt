@@ -14,7 +14,12 @@ data class Tv(
     val port: Int = 5555,
     val id: String = UUID.randomUUID().toString(),
     val display: Int = 0,
-)
+) {
+    /** The TV app's public key, when this TV runs Control TV; null when it is reached by address instead. */
+    val link: String? get() = host.takeIf { it.startsWith(LINK) }?.removePrefix(LINK)
+
+    companion object { const val LINK = "link:" }
+}
 
 /** A shut-down countdown running on the TV itself, so it still works after this phone disconnects. */
 data class SleepTimer(val endsAt: Long, val pid: Int)

@@ -107,7 +107,7 @@ fun OptionsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Picture and soun
         if (vm.sound == Sound.OFF) "Your phone's volume buttons control the TV." else "Your phone's volume buttons control this phone.",
         color = Tone.Muted, style = MaterialTheme.typography.bodySmall,
     )
-    if (vm.current?.port != 5555) {
+    if (vm.current?.let { it.link == null && it.port != 5555 } == true) {
         Text("Connection", style = MaterialTheme.typography.titleMedium)
         Text("Wireless debugging picks a new port each time. Port 5555 stays the same until the TV restarts.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
         QuietButton("Switch to port 5555", Modifier.fillMaxWidth()) { vm.useFixedPort(); onClose() }
@@ -122,8 +122,10 @@ fun EditSheet(vm: TvViewModel, tv: Tv, onPair: () -> Unit, onClose: () -> Unit) 
     var removing by remember { mutableStateOf(false) }
     val validPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
     Field(name, { name = it }, "Name")
-    Field(host, { host = it }, "Address", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-    Field(port, { port = it }, "Port", keyboard = KeyboardOptions(keyboardType = KeyboardType.Number), isError = validPort == null)
+    if (tv.link == null) {
+        Field(host, { host = it }, "Address", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+        Field(port, { port = it }, "Port", keyboard = KeyboardOptions(keyboardType = KeyboardType.Number), isError = validPort == null)
+    }
     PrimaryButton("Save", Modifier.fillMaxWidth(), host.isNotBlank() && validPort != null) {
         vm.save(tv.copy(name = name.trim().ifEmpty { "TV" }, host = host.trim(), port = validPort!!)); onClose()
     }
@@ -144,28 +146,33 @@ fun PairSheet(vm: TvViewModel, tv: Tv, onClose: () -> Unit) = Sheet("Pair with a
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
+    val linked = tv.link != null
     fun String.asPort() = toIntOrNull()?.takeIf { it in 1..65535 }
     if (!paired) {
         Text(
             "On the TV, open Settings › System › Developer options › Wireless debugging. Turn it on, then choose Pair device with pairing code.",
             color = Tone.Muted, style = MaterialTheme.typography.bodyMedium,
         )
-        Text("The TV shows an address like 192.168.1.5:41234. Type only the number after the colon.", color = Tone.Muted, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            if (linked) "Leave the code on the TV and type it here. If the TV asks about this network, choose Always allow."
+            else "The TV shows an address like 192.168.1.5:41234. Type only the number after the colon.",
+            color = Tone.Muted, style = MaterialTheme.typography.bodyMedium,
+        )
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
             Field(code, { code = it }, "6-digit code", Modifier.weight(1f), keyboard = number)
-            Field(pairPort, { pairPort = it }, "Port", Modifier.weight(1f), keyboard = number)
+            if (!linked) Field(pairPort, { pairPort = it }, "Port", Modifier.weight(1f), keyboard = number)
         }
         problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
-        PrimaryButton(if (working) "Pairing…" else "Pair", Modifier.fillMaxWidth(), !working && pairPort.asPort() != null && code.length == 6) {
+        PrimaryButton(if (working) "Pairing…" else "Pair", Modifier.fillMaxWidth(), !working && (linked || pairPort.asPort() != null) && code.length == 6) {
             working = true
             problem = null
             scope.launch {
-                problem = vm.pair(tv.host, pairPort.asPort()!!, code)
-                paired = problem == null
+                problem = vm.pair(tv, pairPort.asPort() ?: 0, code)
                 working = false
+                if (problem == null) { if (linked) { vm.open(tv); onClose() } else paired = true }
             }
         }
-        QuietButton("Already paired, only the port changed", Modifier.fillMaxWidth()) { paired = true }
+        if (!linked) QuietButton("Already paired, only the port changed", Modifier.fillMaxWidth()) { paired = true }
     } else {
         Text("Paired. One number left.", style = MaterialTheme.typography.titleMedium)
         Text(

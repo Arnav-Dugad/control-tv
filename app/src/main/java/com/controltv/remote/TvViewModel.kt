@@ -17,6 +17,9 @@ import com.controltv.remote.data.SnapshotStore
 import com.controltv.remote.data.Sound
 import com.controltv.remote.data.Tv
 import com.controltv.remote.data.TvStore
+import com.controltv.remote.link.Ask
+import com.controltv.remote.link.NotAllowed
+import com.controltv.remote.link.PhoneLink
 import com.controltv.remote.net.AddressPolicy
 import com.controltv.remote.scrcpy.ControlMessage
 import com.controltv.remote.scrcpy.ScrcpySession
@@ -55,6 +58,9 @@ sealed interface Link {
 /** An error whose message is already written for the user. */
 class UserError(message: String) : Exception(message)
 
+/** The TV app answered, but the TV's own debugging service is off. */
+private class DebuggingOff : Exception()
+
 class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = TvStore(app)
     private val snapshotsOnDisk = SnapshotStore(app)
@@ -86,6 +92,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     @Volatile private var kadb: Kadb? = null
     @Volatile private var session: ScrcpySession? = null
     private var job: Job? = null
+    private var tunnel: PhoneLink.Tunnel? = null
 
     init {
         KadbCert.configure(
@@ -137,6 +144,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         hasPicture = false
         latencyMs = null
         closeAsync(session, kadb)
+        PhoneLink.drop()
     }
 
     fun changeMirror(value: Boolean) { mirror = value; restartSession() }
@@ -236,10 +244,12 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun connected() = kadb?.takeIf { it.connectionCheck() } ?: throw UserError("Connect to the TV first")
 
     /** Returns what went wrong, or null once the TV trusts this phone. */
-    suspend fun pair(host: String, port: Int, code: String): String? = withContext(Dispatchers.IO) {
+    suspend fun pair(tv: Tv, port: Int, code: String): String? = withContext(Dispatchers.IO) {
         try {
-            val (address, _) = resolve(host)
-            Kadb.pair(address, port, code, "Control-TV") // the TV cuts the name at a space
+            val id = tv.link
+            // The TV cuts the name at a space.
+            if (id == null) Kadb.pair(resolve(tv.host).first, port, code, "Control-TV")
+            else PhoneLink.Tunnel(app, id, Ask.DEBUG_PAIRING).use { Kadb.pair(LOOPBACK, it.port, code, "Control-TV") }
             null
         } catch (e: CancellationException) {
             throw e
@@ -248,7 +258,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
             when (e) {
                 is ConnectException -> "Nothing answered on that port. Keep the code on the TV's screen and use the port shown with it."
                 is UserError, is UnknownHostException, is SocketTimeoutException, is NoRouteToHostException -> explain(e)
-                else -> "The TV did not accept the code. Check it and try again, or open a new code on the TV."
+                else -> "The TV did not accept the code. Check that it is still on the TV's screen, or open a new one, and try again."
             }
         }
     }
@@ -317,14 +327,25 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             while (true) {
                 try {
-                    val (host, route) = withContext(Dispatchers.IO) { resolve(tv.host) }
+                    val id = tv.link
+                    var selfManaged = true
+                    var port = tv.port
                     link = Link.Connecting(
                         if (wasConnected) "Reconnecting…"
                         else "Connecting… If the TV asks, tick “Always allow from this computer”, then move left to Allow."
                     )
+                    val (host, route) = if (id == null) withContext(Dispatchers.IO) { resolve(tv.host) } else {
+                        val status = PhoneLink.status(app, id)
+                        if (!status.debugging) throw DebuggingOff()
+                        selfManaged = status.selfManaged
+                        tunnel?.close()
+                        tunnel = withContext(Dispatchers.IO) { PhoneLink.Tunnel(app, id, Ask.DEBUGGING) }.also { port = it.port }
+                        LOOPBACK to AddressPolicy.Route.TAILSCALE
+                    }
                     val config = config(tv)
-                    val started = startWithTimeout(host, tv.port, config)
+                    val started = startWithTimeout(host, port, config)
                     link = Link.On(encrypted = route == AddressPolicy.Route.TAILSCALE)
+                    if (!selfManaged) letTvManageItself()
                     wasConnected = true
                     val since = System.nanoTime()
                     if (store.apps(tv.id).isEmpty()) loadApps()
@@ -341,8 +362,8 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     Log.w(TAG, "Connection problem", e)
                     closeAsync(session, kadb)
-                    if (!wasConnected || e is UserError || retries >= MAX_RETRIES) {
-                        link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException)
+                    if (!wasConnected || e is UserError || e is NotAllowed || retries >= MAX_RETRIES) {
+                        link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException || e is DebuggingOff)
                         return
                     }
                     link = Link.Connecting("Connection lost. Reconnecting…")
@@ -354,11 +375,21 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Once, after the first connection: lets the TV app turn debugging back on after a restart, and update itself. */
+    private fun letTvManageItself() {
+        val k = kadb ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                k.shell("pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS; appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow")
+            }.onSuccess { if (it.exitCode != 0) Log.w(TAG, "TV app setup: ${it.allOutput}") }.onFailure { Log.w(TAG, "TV app setup failed", it) }
+        }
+    }
+
     private fun config(tv: Tv) = ScrcpySession.Config(mirror, quality, sound, tv.display)
 
     private suspend fun measureLatency() {
         while (true) {
-            latencyMs = kadb?.let { k -> runCatching { ScrcpySession.ping(k) }.getOrNull() }
+            latencyMs = if (current?.link != null) PhoneLink.roundTripMs else kadb?.let { k -> runCatching { ScrcpySession.ping(k) }.getOrNull() }
             delay(4000)
         }
     }
@@ -412,11 +443,14 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun explain(e: Throwable): String = when (e) {
         is UserError -> e.message!!
+        is DebuggingOff -> "Almost there. The TV needs to allow control once."
+        is NotAllowed -> "This TV does not know your phone. Go back, remove the TV, and add it again."
         is UnknownHostException -> "Address not found. Check the TV's address and that Tailscale is on."
         is SocketTimeoutException, is NoRouteToHostException ->
-            "The TV did not answer. It may be fully asleep, offline, or Tailscale may be off on the TV."
+            if (current?.link != null) "The TV did not answer. It may be fully asleep or offline."
+            else "The TV did not answer. It may be fully asleep, offline, or Tailscale may be off on the TV."
         is ConnectException -> "The TV is reachable, but debugging is not open on port ${current?.port}. Turn on Wireless debugging on the TV, then pair with a code."
-        is AdbPairAuthException -> "The TV does not trust this phone yet. Pair with a code first."
+        is AdbPairAuthException -> "Almost there. The TV needs to allow control once."
         else -> e.message ?: e.javaClass.simpleName
     }
 
@@ -424,6 +458,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun closeAsync(s: ScrcpySession?, k: Kadb?) {
         if (session === s) session = null
         if (kadb === k) kadb = null
+        tunnel?.let { t -> tunnel = null; runCatching { t.close() } }
         if (s == null && k == null) return
         Thread {
             runCatching { s?.close() }
@@ -443,6 +478,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         )
         const val CONNECT_TIMEOUT_MS = 10_000
         const val APPROVAL_TIMEOUT_MS = 45_000L
+        const val LOOPBACK = "127.0.0.1"
         const val FIXED_PORT = 5555
         const val MAX_RETRIES = 5
         const val STABLE_NANOS = 30_000_000_000L

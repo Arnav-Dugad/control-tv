@@ -12,9 +12,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Keeps the key that the TV trusts encrypted at rest with a key that cannot leave this phone. */
-class EncryptedKeyStore(context: Context) : KadbPrivateKeyStore {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "tv_identity.bin"))
+/** Keeps a private key encrypted at rest with a key that cannot leave this device. */
+class EncryptedKeyStore(context: Context, name: String = "tv_identity") : KadbPrivateKeyStore {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "$name.bin"))
 
     override fun readPrivateKeyPem(): ByteArray? {
         if (!file.baseFile.exists()) return null
