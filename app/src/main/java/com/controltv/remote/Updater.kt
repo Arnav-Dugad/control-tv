@@ -91,6 +91,7 @@ object Updater {
                 // Leave big downloads on mobile data for the user to start.
                 val metered = app.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
                 state = Update.Available(release)
+                checking = false
                 if (!metered) fetch(app, release)
             } catch (e: IOException) {
                 fail("Could not check for updates", e, asked)
