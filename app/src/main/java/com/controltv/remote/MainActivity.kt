@@ -1,5 +1,6 @@
 package com.controltv.remote
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -16,6 +17,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.controltv.remote.data.Sound
+import com.controltv.remote.tv.TvActivity
+import com.controltv.remote.tv.TvService
 import com.controltv.remote.ui.ControlTvApp
 
 class MainActivity : ComponentActivity() {
@@ -23,6 +26,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A TV's app list opens TvActivity, but its installer's Open button and file managers start this one.
+        if (TvService.isTv(this)) {
+            startActivity(Intent(this, TvActivity::class.java))
+            finish()
+            return
+        }
         val clear = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
         window.isNavigationBarContrastEnforced = false
