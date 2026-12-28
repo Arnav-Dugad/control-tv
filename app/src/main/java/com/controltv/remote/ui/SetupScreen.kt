@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,7 +84,10 @@ fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
         HorizontalPager(pager, Modifier.weight(1f)) { page ->
             Column(Modifier.fillMaxSize().widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
                 when (page) {
-                    0 -> Page("Your TV, wherever you are", "See its screen and control it from your phone, over a link only your own devices can use.")
+                    0 -> {
+                        Page("Your TV, wherever you are", "See its screen and control it from your phone, over a link only your own devices can use.")
+                        Text(stringResource(R.string.made_by), color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+                    }
                     1 -> {
                         Page("Put Control TV on the TV", "It is the same app. On the TV it only waits for the phones you allow.")
                         Step(1, "On the TV, install “Downloader” from the Play Store.")

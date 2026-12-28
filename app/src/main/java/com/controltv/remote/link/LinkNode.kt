@@ -52,6 +52,7 @@ internal object Ask {
  * the matching private key, and everything between them is end-to-end encrypted, relayed or not.
  */
 object LinkNode {
+    const val UNNAMED = "Unnamed"
     val PROTOCOL = "control-tv/1".toByteArray()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -142,10 +143,10 @@ object LinkNode {
     fun refresh() { scope.launch { runCatching { endpoint?.networkChange() } } }
 
     fun deviceName(context: Context): String =
-        cleanName(Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL)
+        cleanName(Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL)
 
     /** Names come from the other device, so keep them short and printable before showing them. */
-    fun cleanName(name: String) = name.filter { !it.isISOControl() && it.category != CharCategory.FORMAT }.trim().take(40).ifEmpty { "Unnamed" }
+    fun cleanName(name: String) = name.filter { !it.isISOControl() && it.category != CharCategory.FORMAT }.trim().take(40).ifEmpty { UNNAMED }
 }
 
 internal suspend fun BiStream.writeName(name: String) {

@@ -18,9 +18,9 @@ The same app goes on both the phone and the TV. No account and no VPN are needed
 3. **Phone:** open Control TV and tap your TV when it appears. Both must be on the same Wi-Fi for this.
    If it does not appear, tap **Type the TV's ID instead** and enter the ID shown on the TV.
 4. **TV:** check that both screens show the same number, then choose **Allow**.
-5. The TV itself also has to permit control, once:
+5. The TV itself also has to permit control, once. Its Control TV screen shows these steps and ticks them off:
    - Settings › System › About › press OK on **Android TV OS build** 7 times.
-   - Settings › System › Developer options › turn on **USB debugging** and **Wireless debugging**.
+   - Settings › System › Developer options › open **Wireless debugging** and choose **Enabled**.
      If it asks about the network, choose **Always allow on this network**.
    - In **Wireless debugging**, choose **Pair device with pairing code** and leave the code on the screen.
    - On the phone, tap **Pair with a code** and type it.
@@ -48,7 +48,8 @@ itself on Wi-Fi, and asks first on mobile data. The first time, Android asks you
 apps. After that, updates install when you leave the app. The check sends nothing about you or your TV, but like
 any web request it shows GitHub your internet address.
 
-The TV checks twice a day and updates itself while nobody is using it.
+The TV checks when you open the app on it, and twice a day by itself. After your phone has connected once, it updates
+while nobody is using it. Before that, choose **Install** on the TV's Control TV screen.
 
 ## Security
 
@@ -104,3 +105,5 @@ The tag must be `v` followed by the `versionName`.
 [scrcpy](https://github.com/Genymobile/scrcpy) server 5.2 (Apache 2.0, unmodified),
 [Kadb](https://github.com/flyfishxu/Kadb) 2.2.0 (Apache 2.0),
 [iroh](https://github.com/n0-computer/iroh) 2.0.0 (Apache 2.0 or MIT), Hanken Grotesk (OFL 1.1).
+
+Made by Arnav.

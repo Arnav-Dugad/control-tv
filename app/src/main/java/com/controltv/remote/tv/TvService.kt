@@ -175,6 +175,7 @@ class TvService : Service() {
             Ask.PAIR -> if (!pair(connection, phone, stream)) { stream.send().writeAll(byteArrayOf(Ask.NO)); stream.send().finish() }
             Ask.STATUS -> {
                 val status = JSONObject().put("debugging", ports.debugging() != null).put("selfManaged", ports.selfManaged && packageManager.canRequestPackageInstalls())
+                    .put("name", LinkNode.deviceName(this))
                 stream.send().writeAll(byteArrayOf(Ask.YES) + status.toString().toByteArray())
                 stream.send().finish()
             }

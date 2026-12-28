@@ -18,6 +18,7 @@ import com.controltv.remote.data.Sound
 import com.controltv.remote.data.Tv
 import com.controltv.remote.data.TvStore
 import com.controltv.remote.link.Ask
+import com.controltv.remote.link.LinkNode
 import com.controltv.remote.link.NotAllowed
 import com.controltv.remote.link.PhoneLink
 import com.controltv.remote.net.AddressPolicy
@@ -336,6 +337,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                     )
                     val (host, route) = if (id == null) withContext(Dispatchers.IO) { resolve(tv.host) } else {
                         val status = PhoneLink.status(app, id)
+                        if (tv.name == LinkNode.UNNAMED && status.name != null) rename(tv, status.name)
                         if (!status.debugging) throw DebuggingOff()
                         selfManaged = status.selfManaged
                         tunnel?.close()
@@ -373,6 +375,12 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         } finally {
             closeAsync(session, kadb)
         }
+    }
+
+    private fun rename(tv: Tv, name: String) {
+        val named = tv.copy(name = name)
+        save(named)
+        if (current?.id == tv.id) current = named
     }
 
     /**
@@ -446,14 +454,14 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun explain(e: Throwable): String = when (e) {
         is UserError -> e.message!!
-        is DebuggingOff -> "Almost there. The TV needs to allow control once."
+        is DebuggingOff -> LAST_STEP
         is NotAllowed -> "This TV does not know your phone. Go back, remove the TV, and add it again."
         is UnknownHostException -> "Address not found. Check the TV's address and that Tailscale is on."
         is SocketTimeoutException, is NoRouteToHostException ->
             if (current?.link != null) "The TV did not answer. It may be fully asleep or offline."
             else "The TV did not answer. It may be fully asleep, offline, or Tailscale may be off on the TV."
         is ConnectException -> "The TV is reachable, but debugging is not open on port ${current?.port}. Turn on Wireless debugging on the TV, then pair with a code."
-        is AdbPairAuthException -> "Almost there. The TV needs to allow control once."
+        is AdbPairAuthException -> LAST_STEP
         else -> e.message ?: e.javaClass.simpleName
     }
 
@@ -482,6 +490,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         const val CONNECT_TIMEOUT_MS = 10_000
         const val APPROVAL_TIMEOUT_MS = 45_000L
         const val LOOPBACK = "127.0.0.1"
+        const val LAST_STEP = "One last step: the TV has to let this phone in. Tap Pair with a code to see how."
         const val FIXED_PORT = 5555
         const val MAX_RETRIES = 5
         const val STABLE_NANOS = 30_000_000_000L

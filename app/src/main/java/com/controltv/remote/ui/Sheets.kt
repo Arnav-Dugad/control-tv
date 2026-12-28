@@ -150,11 +150,15 @@ fun PairSheet(vm: TvViewModel, tv: Tv, onClose: () -> Unit) = Sheet("Pair with a
     fun String.asPort() = toIntOrNull()?.takeIf { it in 1..65535 }
     if (!paired) {
         Text(
-            "On the TV, open Settings › System › Developer options › Wireless debugging. Turn it on, then choose Pair device with pairing code.",
+            "On the TV, open Settings › System › Developer options › Wireless debugging and choose Enabled. If it asks about the network, choose Always allow. Then choose Pair device with pairing code.",
             color = Tone.Muted, style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            if (linked) "Leave the code on the TV and type it here. If the TV asks about this network, choose Always allow."
+            "No Developer options? Open Settings › System › About and press OK on Android TV OS build 7 times. If Enabled will not stay on, connect the TV to Wi-Fi instead of a cable.",
+            color = Tone.Muted, style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            if (linked) "Leave the code on the TV and type it here."
             else "The TV shows an address like 192.168.1.5:41234. Type only the number after the colon.",
             color = Tone.Muted, style = MaterialTheme.typography.bodyMedium,
         )

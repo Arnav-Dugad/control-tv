@@ -1,1 +1,4 @@
-<resources><string name="app_name">Control TV</string></resources>
+<resources>
+    <string name="app_name">Control TV</string>
+    <string name="made_by">Made by Arnav</string>
+</resources>

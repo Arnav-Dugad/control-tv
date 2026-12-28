@@ -1,6 +1,9 @@
 package com.controltv.remote.tv
 
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Bundle
@@ -21,6 +24,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,11 +36,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.controltv.remote.BuildConfig
+import com.controltv.remote.R
 import com.controltv.remote.Update
 import com.controltv.remote.Updater
 import com.controltv.remote.link.LinkNode
@@ -73,7 +80,7 @@ class TvActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         TvState.screenOpen = true
-        Updater.onShown(this)
+        Updater.onShown(this, checkEveryMs = 60_000)
         // Announce this TV at home only while its screen is open.
         announcing = lifecycleScope.launch {
             val endpoint = generateSequence { Unit }.firstNotNullOf { runCatching { LinkNode.get(this@TvActivity) }.getOrNull() ?: run { delay(3000); null } }
@@ -105,34 +112,66 @@ private fun TvScreen(name: String, id: String?) {
     val request by TvState.request.collectAsState()
     val phones by TvState.phones.collectAsState()
     val problem by TvState.problem.collectAsState()
+    val context = LocalContext.current
+    val settings by produceState(DebugSettings.read(context)) { while (true) { delay(1000); value = DebugSettings.read(context) } }
     Box(Modifier.fillMaxSize().background(Tone.Room).roomLight(Ambient.Idle, Ambient.Idle, 0f, 0.6f).padding(horizontal = 58.dp, vertical = 40.dp)) {
         AnimatedContent(request, transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(150)) }, label = "tv") { r ->
             if (r != null) Approve(r) else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(56.dp)) {
-                Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(20.dp)) {
-                    Text(if (phones.isEmpty()) "Connect your phone" else "Ready for your phone", color = Tone.Text, style = MaterialTheme.typography.displaySmall)
-                    Step(1, "Open Control TV on your phone, on the same Wi-Fi as this TV.")
-                    Step(2, "Tap “$name” when it appears.")
-                    Step(3, "Check that both screens show the same number, then choose Allow here.")
+                Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(18.dp)) {
+                    if (phones.isNotEmpty() && !settings.selfManaged) LastStep(settings) else {
+                        Text(if (phones.isEmpty()) "Connect your phone" else "Ready for your phone", color = Tone.Text, style = MaterialTheme.typography.displaySmall)
+                        if (phones.isNotEmpty()) Text("It works from anywhere now. To add another phone:", color = Tone.Muted, style = MaterialTheme.typography.bodyLarge)
+                        Step(1, "Open Control TV on your phone, on the same Wi-Fi as this TV.")
+                        Step(2, "Tap “$name” when it appears.")
+                        Step(3, "Check that both screens show the same number, then choose Allow here.")
+                    }
                     Spacer(Modifier.weight(1f))
                     problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
                     if (id != null) Text("TV ID  ${id.chunked(8).joinToString(" ")}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
                 }
-                Column(Modifier.width(330.dp).fillMaxHeight(), Arrangement.spacedBy(12.dp)) { Side(phones) }
+                Column(Modifier.width(330.dp).fillMaxHeight(), Arrangement.spacedBy(12.dp)) { Side(phones, settings) }
             }
         }
     }
 }
 
+/** How far the TV is with Android's own permission for a phone to control it. */
+private data class DebugSettings(val developer: Boolean, val wireless: Boolean, val wifi: Boolean, val selfManaged: Boolean) {
+    companion object {
+        fun read(context: Context): DebugSettings {
+            fun on(name: String) = runCatching { Settings.Global.getInt(context.contentResolver, name, 0) == 1 }.getOrDefault(false)
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            @Suppress("DEPRECATION")
+            val wifi = connectivity.allNetworks.any { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+            return DebugSettings(on(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED), on("adb_wifi_enabled"), wifi, DebuggingPorts(context).selfManaged)
+        }
+    }
+}
+
+/** Shown after a phone is allowed, until it has connected once. Finished steps tick themselves off. */
 @Composable
-private fun ColumnScope.Side(phones: Map<String, String>) {
+private fun LastStep(settings: DebugSettings) {
+    Text("One last step", color = Tone.Text, style = MaterialTheme.typography.displaySmall)
+    Step(1, "In Settings › System › About, press OK on “Android TV OS build” 7 times.", done = settings.developer)
+    Step(2, "In Developer options, open Wireless debugging and choose Enabled. If it asks about the network, choose Always allow.", done = settings.wireless)
+    if (!settings.wifi && !settings.wireless) Text(
+        "Step 2 needs Wi-Fi. This TV is not on Wi-Fi, so connect it first.",
+        Modifier.padding(start = 52.dp), color = Tone.Danger, style = MaterialTheme.typography.bodyLarge,
+    )
+    Step(3, "There, choose “Pair device with pairing code” and leave the code on the screen.")
+    Step(4, "On your phone, tap “Pair with a code” and type it.")
+}
+
+@Composable
+private fun ColumnScope.Side(phones: Map<String, String>, settings: DebugSettings) {
     val context = LocalContext.current
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
-    TvButton("Open Developer options", Modifier.fillMaxWidth().focusRequester(first)) {
-        runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+    TvButton(if (settings.developer) "Open Developer options" else "Open About", Modifier.fillMaxWidth().focusRequester(first)) {
+        runCatching { context.startActivity(Intent(if (settings.developer) Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS else Settings.ACTION_DEVICE_INFO_SETTINGS)) }
             .onFailure { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
-    Text("Your phone tells you when you need this.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+    if (phones.isEmpty()) Text("You need this after choosing Allow.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
     if (phones.isNotEmpty()) Text("Phones that can control this TV", Modifier.padding(top = 14.dp), color = Tone.Text, style = MaterialTheme.typography.titleMedium)
     phones.entries.take(4).forEach { (id, phone) ->
         var sure by remember(id) { mutableStateOf(false) }
@@ -144,9 +183,13 @@ private fun ColumnScope.Side(phones: Map<String, String>) {
     when (val u = Updater.state) {
         is Update.Ready -> TvButton("Install version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Lamp) { Updater.install(context) }
         is Update.Downloading -> Text("Getting version ${u.release.version}  ${(u.progress * 100).toInt()}%", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
-        else -> Unit
+        is Update.Available -> TvButton("Download version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Lamp) { Updater.download(context, u.release) }
+        is Update.Installing -> Text("Installing version ${u.release.version}…", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+        Update.None -> TvButton(if (Updater.checking) "Checking…" else "Check for updates", Modifier.fillMaxWidth()) { Updater.check(context, asked = true) }
     }
-    Text("Version ${BuildConfig.VERSION_NAME}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+    LaunchedEffect(Updater.notice) { if (Updater.notice != null) { delay(6000); Updater.notice = null } }
+    Text(stringResource(R.string.made_by), color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+    Text(Updater.notice ?: "Version ${BuildConfig.VERSION_NAME}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -165,9 +208,12 @@ private fun Approve(request: PairRequest) = Column(
 }
 
 @Composable
-private fun Step(number: Int, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(36.dp).clip(CircleShape).background(Tone.Raised), Alignment.Center) { Text("$number", color = Tone.Lamp, style = MaterialTheme.typography.labelLarge) }
-    Text(text, color = Tone.Text, style = MaterialTheme.typography.bodyLarge)
+private fun Step(number: Int, text: String, done: Boolean = false) = Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(36.dp).clip(CircleShape).background(Tone.Raised), Alignment.Center) {
+        if (done) Icon(painterResource(R.drawable.ic_check), "Done", Modifier.size(20.dp), tint = Tone.Good)
+        else Text("$number", color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+    }
+    Text(text, color = if (done) Tone.Muted else Tone.Text, style = MaterialTheme.typography.bodyLarge)
 }
 
 /** A button made for a D-pad: whatever has focus fills with light and lifts, readable from the sofa. */

@@ -25,7 +25,7 @@ import java.net.ServerSocket
 import java.net.SocketTimeoutException
 
 data class NearbyTv(val id: String, val name: String, val addresses: List<String>)
-data class TvStatus(val debugging: Boolean, val selfManaged: Boolean)
+data class TvStatus(val debugging: Boolean, val selfManaged: Boolean, val name: String?)
 
 /** The TV said no, or its app no longer knows this phone. */
 class NotAllowed : IOException("The TV did not allow this phone")
@@ -92,7 +92,7 @@ object PhoneLink {
         s.send().writeAll(byteArrayOf(Ask.STATUS))
         if (s.recv().readExact(1u)[0] != Ask.YES) throw NotAllowed()
         val json = JSONObject(String(s.recv().readToEnd(4096u)))
-        TvStatus(json.getBoolean("debugging"), json.getBoolean("selfManaged"))
+        TvStatus(json.getBoolean("debugging"), json.getBoolean("selfManaged"), json.optString("name").ifEmpty { null }?.let(LinkNode::cleanName))
     }
 
     /**

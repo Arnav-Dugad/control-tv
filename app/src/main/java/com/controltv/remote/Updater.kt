@@ -52,7 +52,7 @@ object Updater {
     private var needsConfirmation = false
 
     /** The app came to the front. */
-    fun onShown(context: Context) {
+    fun onShown(context: Context, checkEveryMs: Long = CHECK_EVERY_MS) {
         val app = context.applicationContext
         visible = true
         val prefs = prefs(app)
@@ -66,7 +66,7 @@ object Updater {
             installWhenAllowed = false
             if (app.packageManager.canRequestPackageInstalls()) return install(app)
         }
-        if (System.currentTimeMillis() - prefs.getLong(LAST_CHECK, 0) > CHECK_EVERY_MS) check(app, asked = false)
+        if (System.currentTimeMillis() - prefs.getLong(LAST_CHECK, 0) > checkEveryMs) check(app, asked = false)
     }
 
     /** The app left the front: a good moment to update without interrupting anyone. */

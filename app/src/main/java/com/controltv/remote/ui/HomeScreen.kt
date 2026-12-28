@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.animateContentSize
@@ -87,9 +88,12 @@ fun HomeScreen(vm: TvViewModel, shared: SharedTransitionScope, scope: AnimatedVi
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             val context = LocalContext.current
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-                Text("Version ${BuildConfig.VERSION_NAME}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
-                QuietButton(if (Updater.checking) "Checking…" else "Check for updates") { Updater.check(context, asked = true) }
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Version ${BuildConfig.VERSION_NAME}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+                    QuietButton(if (Updater.checking) "Checking…" else "Check for updates") { Updater.check(context, asked = true) }
+                }
+                Text(stringResource(R.string.made_by), color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
             }
         }
     }
