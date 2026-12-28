@@ -1,0 +1,450 @@
+package com.controltv.remote
+
+import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import android.graphics.Bitmap
+import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.controltv.remote.data.Quality
+import com.controltv.remote.data.SleepTimer
+import com.controltv.remote.data.SnapshotStore
+import com.controltv.remote.data.Sound
+import com.controltv.remote.data.Tv
+import com.controltv.remote.data.TvStore
+import com.controltv.remote.net.AddressPolicy
+import com.controltv.remote.scrcpy.ControlMessage
+import com.controltv.remote.scrcpy.ScrcpySession
+import com.controltv.remote.scrcpy.TvApp
+import com.controltv.remote.scrcpy.VideoRenderer
+import com.controltv.remote.security.EncryptedKeyStore
+import com.flyfishxu.kadb.Kadb
+import com.flyfishxu.kadb.KadbOptions
+import com.flyfishxu.kadb.TcpKeepAlive
+import com.flyfishxu.kadb.cert.KadbCert
+import com.flyfishxu.kadb.cert.KadbCertPolicy
+import com.flyfishxu.kadb.exception.AdbPairAuthException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+sealed interface Link {
+    data object Off : Link
+    data class Connecting(val message: String) : Link
+    data class On(val encrypted: Boolean) : Link
+    data class Failed(val message: String, val canPair: Boolean = false) : Link
+}
+
+/** An error whose message is already written for the user. */
+class UserError(message: String) : Exception(message)
+
+class TvViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val store = TvStore(app)
+    private val snapshotsOnDisk = SnapshotStore(app)
+
+    var tvs by mutableStateOf(store.tvs); private set
+    var current by mutableStateOf<Tv?>(null); private set
+    var link by mutableStateOf<Link>(Link.Off); private set
+    var mirror by mutableStateOf(true); private set
+    var quality by mutableStateOf(store.quality); private set
+    var sound by mutableStateOf(store.sound); private set
+    var videoSize by mutableStateOf(1280 to 720); private set
+    var apps by mutableStateOf<List<TvApp>>(emptyList()); private set
+    var loadingApps by mutableStateOf(false); private set
+    var pinned by mutableStateOf<Set<String>?>(null); private set
+    var latencyMs by mutableStateOf<Int?>(null); private set
+    var hasPicture by mutableStateOf(false); private set
+    var sleepTimer by mutableStateOf<SleepTimer?>(null); private set
+    var swipePad by mutableStateOf(store.swipePad); private set
+    var snapshots by mutableStateOf(store.tvs.mapNotNull { tv -> snapshotsOnDisk.load(tv.id)?.let { tv.id to it } }.toMap()); private set
+    var notice by mutableStateOf<String?>(null)
+    var appLock by mutableStateOf(store.appLock); private set
+    var unlocked by mutableStateOf(!store.appLock)
+
+    val renderer = VideoRenderer(
+        requestKeyFrame = { session?.send(ControlMessage.resetVideo()) },
+        onFirstFrame = { hasPicture = true },
+    )
+
+    @Volatile private var kadb: Kadb? = null
+    @Volatile private var session: ScrcpySession? = null
+    private var job: Job? = null
+
+    init {
+        KadbCert.configure(
+            store = EncryptedKeyStore(app),
+            policy = KadbCertPolicy(autoHealInvalidPrivateKey = false),
+        )
+    }
+
+    fun save(tv: Tv) {
+        tvs = if (tvs.any { it.id == tv.id }) tvs.map { if (it.id == tv.id) tv else it } else tvs + tv
+        store.tvs = tvs
+    }
+
+    fun remove(tv: Tv) {
+        tvs = tvs - tv
+        store.tvs = tvs
+        store.forget(tv.id)
+        snapshots = snapshots - tv.id
+        snapshotsOnDisk.delete(tv.id)
+    }
+
+    fun open(tv: Tv) {
+        current = tv
+        apps = store.apps(tv.id)
+        pinned = store.pinned(tv.id)
+        sleepTimer = store.sleepTimer(tv.id)
+        connect()
+    }
+
+    fun leave() {
+        disconnect()
+        current = null
+    }
+
+    fun connect() {
+        val tv = current ?: return
+        val previous = job
+        disconnect()
+        link = Link.Connecting("Connecting…")
+        job = viewModelScope.launch {
+            previous?.join()
+            run(tv)
+        }
+    }
+
+    fun disconnect() {
+        job?.cancel()
+        link = Link.Off
+        hasPicture = false
+        latencyMs = null
+        closeAsync(session, kadb)
+    }
+
+    fun changeMirror(value: Boolean) { mirror = value; restartSession() }
+    fun changePicture(value: Quality) { mirror = true; quality = value; store.quality = value; restartSession() }
+    fun changeSound(value: Sound) { sound = value; store.sound = value; restartSession() }
+    fun changeSwipePad(value: Boolean) { swipePad = value; store.swipePad = value }
+    fun changeAppLock(value: Boolean) { appLock = value; store.appLock = value }
+
+    fun key(action: Int, code: Int, repeat: Int = 0) { session?.send(ControlMessage.key(action, code, repeat)) }
+    fun press(code: Int) { key(ControlMessage.ACTION_DOWN, code); key(ControlMessage.ACTION_UP, code) }
+    fun text(value: String) { ControlMessage.text(value).forEach { session?.send(it) } }
+    fun launchApp(app: TvApp) { session?.send(ControlMessage.startApp(app.packageName)) }
+    fun touch(action: Int, x: Int, y: Int) {
+        val (w, h) = videoSize
+        session?.send(ControlMessage.touch(action, x.coerceIn(0, w - 1), y.coerceIn(0, h - 1), w, h))
+    }
+
+    /** Applies a text-field edit to the TV as it happens, like a real keyboard. */
+    fun typed(old: String, new: String) {
+        val edit = TextEdit.between(old, new)
+        repeat(edit.deletions) { press(KeyEvent.KEYCODE_DEL) }
+        if (edit.insertion.isNotEmpty()) text(edit.insertion)
+    }
+
+    fun togglePin(app: TvApp) {
+        val tv = current ?: return
+        val now = shortcuts.map { it.packageName }.toSet()
+        val next = if (app.packageName in now) now - app.packageName else now + app.packageName
+        pinned = next
+        store.savePinned(tv.id, next)
+    }
+
+    /** Pinned apps, or a sensible starting set until the user pins something. */
+    val shortcuts: List<TvApp>
+        get() = pinned?.let { p -> apps.filter { it.packageName in p } }
+            ?: apps.filter { it.packageName in SUGGESTED || !it.isSystem }.sortedByDescending { it.packageName in SUGGESTED }.take(8)
+
+    fun loadApps() {
+        val tv = current ?: return
+        if (loadingApps) return
+        loadingApps = true
+        background("Could not list the TV's apps") {
+            try {
+                val found = ScrcpySession.listApps(connected(), ::serverAsset)
+                withContext(Dispatchers.Main) {
+                    if (found.isNotEmpty() && current?.id == tv.id) { apps = found; store.saveApps(tv.id, found) }
+                }
+            } finally {
+                loadingApps = false
+            }
+        }
+    }
+
+    fun startSleepTimer(minutes: Int) = background("Could not set the sleep timer") {
+        val tv = current ?: return@background
+        val k = connected()
+        sleepTimer?.let { stopTimer(k, it) }
+        val script = "sleep ${minutes * 60}; input keyevent ${KeyEvent.KEYCODE_SLEEP} # $TIMER_MARK"
+        val pid = k.shell("nohup sh -c '$script' >/dev/null 2>&1 </dev/null & echo \$!").output.trim().toIntOrNull()
+            ?: throw UserError("The TV did not accept the timer")
+        setTimer(tv, SleepTimer(System.currentTimeMillis() + minutes * 60_000L, pid))
+    }
+
+    fun cancelSleepTimer() = background("Could not cancel the sleep timer") {
+        val tv = current ?: return@background
+        sleepTimer?.let { stopTimer(connected(), it) }
+        setTimer(tv, null)
+    }
+
+    /**
+     * Checks the marker first: the TV may have reused the process number for something else.
+     * Needs -9 because the TV's shell ignores a normal kill until its countdown finishes.
+     */
+    private fun stopTimer(k: Kadb, timer: SleepTimer) {
+        val running = "grep -q $TIMER_MARK /proc/${timer.pid}/cmdline 2>/dev/null"
+        val left = k.shell("$running && kill -9 ${timer.pid} \$(pgrep -P ${timer.pid}); sleep 0.2; $running && echo running").output
+        if ("running" in left) throw UserError("The TV kept the timer running. Try again.")
+    }
+
+    private suspend fun setTimer(tv: Tv, timer: SleepTimer?) = withContext(Dispatchers.Main) {
+        store.saveSleepTimer(tv.id, timer)
+        if (current?.id == tv.id) sleepTimer = timer
+    }
+
+    /** Remembers the last picture privately on this phone, for the TV's card on the home screen. */
+    fun keepSnapshot(bitmap: Bitmap) {
+        val tv = current ?: return
+        snapshots = snapshots + (tv.id to bitmap)
+        viewModelScope.launch(Dispatchers.IO) { snapshotsOnDisk.save(tv.id, bitmap) }
+    }
+
+    fun savePhoto(bitmap: Bitmap) = background("Could not save the picture") {
+        snapshotsOnDisk.saveToGallery(bitmap)
+        notice = "Saved to Pictures › Control TV"
+    }
+
+    private fun connected() = kadb?.takeIf { it.connectionCheck() } ?: throw UserError("Connect to the TV first")
+
+    /** Returns what went wrong, or null once the TV trusts this phone. */
+    suspend fun pair(host: String, port: Int, code: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val (address, _) = resolve(host)
+            Kadb.pair(address, port, code, "Control-TV") // the TV cuts the name at a space
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Pairing failed", e)
+            when (e) {
+                is ConnectException -> "Nothing answered on that port. Keep the code on the TV's screen and use the port shown with it."
+                is UserError, is UnknownHostException, is SocketTimeoutException, is NoRouteToHostException -> explain(e)
+                else -> "The TV did not accept the code. Check it and try again, or open a new code on the TV."
+            }
+        }
+    }
+
+    fun openAt(tv: Tv, port: Int) = tv.copy(port = port).let { save(it); open(it) }
+
+    /** Wireless debugging changes port constantly; this moves the TV to 5555 until it next restarts. */
+    fun useFixedPort() = background("Could not change the port") {
+        val tv = current ?: return@background
+        val k = connected()
+        val (host, _) = resolve(tv.host)
+        // The TV restarts its debugging service straight away, so losing the connection here is expected.
+        try { k.open("tcpip:$FIXED_PORT").use { it.source.readUtf8() } } catch (_: IOException) {}
+        withContext(Dispatchers.Main) {
+            disconnect()
+            link = Link.Connecting("Switching to port $FIXED_PORT…")
+        }
+        delay(1500) // let the old service stop first
+        var open = false
+        for (attempt in 1..10) {
+            open = runCatching { Socket().use { it.connect(InetSocketAddress(host, FIXED_PORT), 2000) } }.isSuccess
+            if (open) break
+            delay(1000)
+        }
+        withContext(Dispatchers.Main) {
+            if (open) save(tv.copy(port = FIXED_PORT))
+            if (current?.id != tv.id) return@withContext
+            if (open) {
+                current = tv.copy(port = FIXED_PORT)
+                notice = "Now using port $FIXED_PORT"
+                connect()
+            } else {
+                link = Link.Failed("The TV did not open port $FIXED_PORT. Look up the current port on its Wireless debugging screen.", canPair = true)
+            }
+        }
+    }
+
+    fun resetIdentity() = background("Could not reset") {
+        KadbCert.clear()
+        withContext(Dispatchers.Main) { leave() }
+        notice = "This phone's key was erased. Each TV will ask for permission again."
+    }
+
+    private fun background(failure: String, block: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, failure, e)
+                notice = "$failure: ${explain(e)}"
+            }
+        }
+    }
+
+    private fun restartSession() {
+        hasPicture = false
+        val s = session ?: return
+        viewModelScope.launch(Dispatchers.IO) { s.close() }
+    }
+
+    private suspend fun run(tv: Tv) {
+        var retries = 0
+        var wasConnected = false
+        try {
+            while (true) {
+                try {
+                    val (host, route) = withContext(Dispatchers.IO) { resolve(tv.host) }
+                    link = Link.Connecting(
+                        if (wasConnected) "Reconnecting…"
+                        else "Connecting… If the TV asks, tick “Always allow from this computer”, then move left to Allow."
+                    )
+                    val config = config(tv)
+                    val started = startWithTimeout(host, tv.port, config)
+                    link = Link.On(encrypted = route == AddressPolicy.Route.TAILSCALE)
+                    wasConnected = true
+                    val since = System.nanoTime()
+                    if (store.apps(tv.id).isEmpty()) loadApps()
+                    val reason = coroutineScope {
+                        val pinger = launch(Dispatchers.IO) { measureLatency() }
+                        started.ended.await().also { pinger.cancel() }
+                    }
+                    hasPicture = false
+                    if (config != config(tv)) continue // settings changed
+                    if (System.nanoTime() - since > STABLE_NANOS) retries = 0
+                    throw reason
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Connection problem", e)
+                    closeAsync(session, kadb)
+                    if (!wasConnected || e is UserError || retries >= MAX_RETRIES) {
+                        link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException)
+                        return
+                    }
+                    link = Link.Connecting("Connection lost. Reconnecting…")
+                    delay(1000L shl retries++)
+                }
+            }
+        } finally {
+            closeAsync(session, kadb)
+        }
+    }
+
+    private fun config(tv: Tv) = ScrcpySession.Config(mirror, quality, sound, tv.display)
+
+    private suspend fun measureLatency() {
+        while (true) {
+            latencyMs = kadb?.let { k -> runCatching { ScrcpySession.ping(k) }.getOrNull() }
+            delay(4000)
+        }
+    }
+
+    /** A TV that declines, or whose prompt goes unseen, never replies at all, so give up after a while. */
+    private suspend fun startWithTimeout(host: String, port: Int, config: ScrcpySession.Config) = coroutineScope {
+        var timedOut = false
+        val watchdog = launch {
+            delay(APPROVAL_TIMEOUT_MS)
+            timedOut = true
+            withContext(Dispatchers.IO) { kadb?.close() } // unblocks the call below
+        }
+        try {
+            withContext(Dispatchers.IO) { startSession(host, port, config) }
+        } catch (e: IOException) {
+            if (timedOut) throw UserError("The TV did not allow this phone. Try again and choose Allow on the TV.")
+            throw e
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    private fun startSession(host: String, port: Int, config: ScrcpySession.Config): ScrcpySession {
+        val k = kadb?.takeIf { it.connectionCheck() } ?: Kadb.create(
+            host, port, CONNECT_TIMEOUT_MS, 0,
+            KadbOptions(tcpKeepAlive = TcpKeepAlive(idleSeconds = 5, intervalSeconds = 3, probeCount = 4)),
+        ).also { kadb = it }
+        return ScrcpySession.start(
+            k, ::serverAsset, config, renderer,
+            onVideoSize = { w, h -> videoSize = w to h },
+            onNotice = { notice = it },
+        ).also { session = it }
+    }
+
+    private fun serverAsset() = app.assets.open(ScrcpySession.SERVER_ASSET)
+
+    private fun resolve(host: String): Pair<String, AddressPolicy.Route> {
+        val (address, route) = AddressPolicy.pick(InetAddress.getAllByName(host.trim()).toList())
+            ?: throw UserError("Blocked: $host is a public internet address. Use the TV's Tailscale address so the connection is private.")
+        if (route == AddressPolicy.Route.TAILSCALE && !vpnActive()) {
+            throw UserError("Tailscale is off on this phone. Turn it on, then try again.")
+        }
+        return address.hostAddress!! to route
+    }
+
+    @Suppress("DEPRECATION")
+    fun vpnActive(): Boolean {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        return cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+    }
+
+    private fun explain(e: Throwable): String = when (e) {
+        is UserError -> e.message!!
+        is UnknownHostException -> "Address not found. Check the TV's address and that Tailscale is on."
+        is SocketTimeoutException, is NoRouteToHostException ->
+            "The TV did not answer. It may be fully asleep, offline, or Tailscale may be off on the TV."
+        is ConnectException -> "The TV is reachable, but debugging is not open on port ${current?.port}. Turn on Wireless debugging on the TV, then pair with a code."
+        is AdbPairAuthException -> "The TV does not trust this phone yet. Pair with a code first."
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
+    /** Closing writes to the network, which Android forbids on the main thread. */
+    private fun closeAsync(s: ScrcpySession?, k: Kadb?) {
+        if (session === s) session = null
+        if (kadb === k) kadb = null
+        if (s == null && k == null) return
+        Thread {
+            runCatching { s?.close() }
+            runCatching { k?.close() }
+        }.start()
+    }
+
+    override fun onCleared() = closeAsync(session, kadb)
+
+    private companion object {
+        const val TAG = "TvViewModel"
+        const val TIMER_MARK = "control_tv_timer"
+        val SUGGESTED = setOf(
+            "com.google.android.youtube.tv", "com.netflix.ninja", "com.amazon.amazonvideo.livingroom",
+            "in.startv.hotstar", "com.jio.media.stb.ondemand", "com.sonyliv", "com.disney.disneyplus",
+            "com.spotify.tv.android", "com.apple.atve.androidtv.appletv", "com.plexapp.android",
+        )
+        const val CONNECT_TIMEOUT_MS = 10_000
+        const val APPROVAL_TIMEOUT_MS = 45_000L
+        const val FIXED_PORT = 5555
+        const val MAX_RETRIES = 5
+        const val STABLE_NANOS = 30_000_000_000L
+    }
+}
