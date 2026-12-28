@@ -35,7 +35,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -179,14 +178,14 @@ class TvService : Service() {
                 stream.send().writeAll(byteArrayOf(Ask.YES) + status.toString().toByteArray())
                 stream.send().finish()
             }
-            Ask.DEBUGGING -> tunnel(stream, ports.debugging())
-            Ask.DEBUG_PAIRING -> tunnel(stream, ports.pairing())
+            Ask.DEBUGGING -> tunnel(stream, ports.connectDebugging())
+            Ask.DEBUG_PAIRING -> tunnel(stream, ports.connectPairing())
+            Ask.DEBUG_PAIRING_AT -> tunnel(stream, ports.connectTyped(stream.recv().readExact(2u).fold(0) { n, b -> (n shl 8) or (b.toInt() and 0xFF) }))
             else -> stream.send().finish()
         }
     }
 
-    private suspend fun tunnel(stream: BiStream, port: Int?) {
-        val socket = port?.let { p -> runCatching { Socket().apply { connect(InetSocketAddress("127.0.0.1", p), 3000) } }.getOrNull() }
+    private suspend fun tunnel(stream: BiStream, socket: Socket?) {
         stream.send().writeAll(byteArrayOf(if (socket != null) Ask.YES else Ask.NO))
         if (socket == null) return stream.send().finish()
         sessions.incrementAndGet()

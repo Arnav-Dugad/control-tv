@@ -147,6 +147,7 @@ fun PairSheet(vm: TvViewModel, tv: Tv, onClose: () -> Unit) = Sheet("Pair with a
     var problem by remember { mutableStateOf<String?>(null) }
     val number = KeyboardOptions(keyboardType = KeyboardType.Number)
     val linked = tv.link != null
+    var askPort by remember { mutableStateOf(!linked) }
     fun String.asPort() = toIntOrNull()?.takeIf { it in 1..65535 }
     if (!paired) {
         Text(
@@ -164,14 +165,15 @@ fun PairSheet(vm: TvViewModel, tv: Tv, onClose: () -> Unit) = Sheet("Pair with a
         )
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
             Field(code, { code = it }, "6-digit code", Modifier.weight(1f), keyboard = number)
-            if (!linked) Field(pairPort, { pairPort = it }, "Port", Modifier.weight(1f), keyboard = number)
+            if (askPort) Field(pairPort, { pairPort = it }, "Port", Modifier.weight(1f), keyboard = number)
         }
         problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
-        PrimaryButton(if (working) "Pairing…" else "Pair", Modifier.fillMaxWidth(), !working && (linked || pairPort.asPort() != null) && code.length == 6) {
+        PrimaryButton(if (working) "Pairing…" else "Pair", Modifier.fillMaxWidth(), !working && (!askPort || pairPort.asPort() != null) && code.length == 6) {
             working = true
             problem = null
             scope.launch {
-                problem = vm.pair(tv, pairPort.asPort() ?: 0, code)
+                problem = vm.pair(tv, pairPort.asPort(), code)
+                if (problem == TvViewModel.PORT_NEEDED) askPort = true
                 working = false
                 if (problem == null) { if (linked) { vm.open(tv); onClose() } else paired = true }
             }

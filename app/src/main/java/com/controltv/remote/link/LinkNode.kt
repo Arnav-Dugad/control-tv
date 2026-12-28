@@ -42,6 +42,8 @@ internal object Ask {
     const val DEBUGGING: Byte = 'T'.code.toByte()
     /** Bytes to and from the TV's "pair with a code" service. */
     const val DEBUG_PAIRING: Byte = 'Q'.code.toByte()
+    /** The same, on the port that follows as two bytes. */
+    const val DEBUG_PAIRING_AT: Byte = 'R'.code.toByte()
 
     const val YES: Byte = 1
     const val NO: Byte = 0

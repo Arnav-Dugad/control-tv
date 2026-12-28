@@ -59,8 +59,11 @@ sealed interface Link {
 /** An error whose message is already written for the user. */
 class UserError(message: String) : Exception(message)
 
-/** The TV app answered, but the TV's own debugging service is off. */
+/** The TV app answered, but the TV's own debugging service is off, or does not know this phone yet. */
 private class DebuggingOff : Exception()
+
+/** The TV's debugging service hung up, although some phone has used it before. */
+private class HungUp(cause: Exception) : Exception(cause)
 
 class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private val store = TvStore(app)
@@ -245,20 +248,26 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun connected() = kadb?.takeIf { it.connectionCheck() } ?: throw UserError("Connect to the TV first")
 
     /** Returns what went wrong, or null once the TV trusts this phone. */
-    suspend fun pair(tv: Tv, port: Int, code: String): String? = withContext(Dispatchers.IO) {
+    suspend fun pair(tv: Tv, port: Int?, code: String): String? = withContext(Dispatchers.IO) {
         try {
             val id = tv.link
             // The TV cuts the name at a space.
-            if (id == null) Kadb.pair(resolve(tv.host).first, port, code, "Control-TV")
-            else PhoneLink.Tunnel(app, id, Ask.DEBUG_PAIRING).use { Kadb.pair(LOOPBACK, it.port, code, "Control-TV") }
+            if (id == null) Kadb.pair(resolve(tv.host).first, port!!, code, "Control-TV")
+            else {
+                val ask = if (port == null) byteArrayOf(Ask.DEBUG_PAIRING) else byteArrayOf(Ask.DEBUG_PAIRING_AT, (port shr 8).toByte(), port.toByte())
+                PhoneLink.Tunnel(app, id, *ask).use {
+                    if (!it.prepare()) return@withContext if (port == null) PORT_NEEDED else PORT_WRONG
+                    Kadb.pair(LOOPBACK, it.port, code, "Control-TV")
+                }
+            }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Pairing failed", e)
-            when (e) {
-                is ConnectException -> "Nothing answered on that port. Keep the code on the TV's screen and use the port shown with it."
-                is UserError, is UnknownHostException, is SocketTimeoutException, is NoRouteToHostException -> explain(e)
+            when {
+                e is ConnectException -> PORT_WRONG
+                e is UserError || e is UnknownHostException || e is SocketTimeoutException || e is NoRouteToHostException -> explain(e)
                 else -> "The TV did not accept the code. Check that it is still on the TV's screen, or open a new one, and try again."
             }
         }
@@ -325,6 +334,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun run(tv: Tv) {
         var retries = 0
         var wasConnected = false
+        var cutOffs = 0
         try {
             while (true) {
                 try {
@@ -345,7 +355,21 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                         LOOPBACK to AddressPolicy.Route.TAILSCALE
                     }
                     val config = config(tv)
-                    val started = startWithTimeout(host, port, config)
+                    val started = try {
+                        startWithTimeout(host, port, config)
+                    } catch (e: IOException) {
+                        // Through the TV app, a phone the TV does not know is simply cut off. Right after pairing the TV
+                        // may also need a moment to remember this phone, so make sure before saying so.
+                        val cutOff = e !is SocketTimeoutException && e !is ConnectException
+                        if (id == null || wasConnected || !cutOff) throw e
+                        if (++cutOffs < 3) {
+                            Log.i(TAG, "Cut off, trying again: $e")
+                            closeAsync(session, kadb)
+                            delay(1000)
+                            continue
+                        }
+                        throw if (selfManaged) HungUp(e) else DebuggingOff()
+                    }
                     link = Link.On(encrypted = route == AddressPolicy.Route.TAILSCALE)
                     if (!selfManaged) letTvManageItself()
                     wasConnected = true
@@ -365,7 +389,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                     Log.w(TAG, "Connection problem", e)
                     closeAsync(session, kadb)
                     if (!wasConnected || e is UserError || e is NotAllowed || retries >= MAX_RETRIES) {
-                        link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException || e is DebuggingOff)
+                        link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException || e is DebuggingOff || e is HungUp)
                         return
                     }
                     link = Link.Connecting("Connection lost. Reconnecting…")
@@ -455,6 +479,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun explain(e: Throwable): String = when (e) {
         is UserError -> e.message!!
         is DebuggingOff -> LAST_STEP
+        is HungUp -> "The TV closed the connection. Try again, or pair with a new code if it keeps happening."
         is NotAllowed -> "This TV does not know your phone. Go back, remove the TV, and add it again."
         is UnknownHostException -> "Address not found. Check the TV's address and that Tailscale is on."
         is SocketTimeoutException, is NoRouteToHostException ->
@@ -479,20 +504,23 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() = closeAsync(session, kadb)
 
-    private companion object {
-        const val TAG = "TvViewModel"
-        const val TIMER_MARK = "control_tv_timer"
-        val SUGGESTED = setOf(
+    companion object {
+        const val PORT_NEEDED = "The TV app could not find the code's port. Keep the code on the TV's screen and also type its port: the number after the colon."
+
+        private const val PORT_WRONG = "Nothing answered on that port. Keep the code on the TV's screen and use the port shown with it."
+        private const val TAG = "TvViewModel"
+        private const val TIMER_MARK = "control_tv_timer"
+        private val SUGGESTED = setOf(
             "com.google.android.youtube.tv", "com.netflix.ninja", "com.amazon.amazonvideo.livingroom",
             "in.startv.hotstar", "com.jio.media.stb.ondemand", "com.sonyliv", "com.disney.disneyplus",
             "com.spotify.tv.android", "com.apple.atve.androidtv.appletv", "com.plexapp.android",
         )
-        const val CONNECT_TIMEOUT_MS = 10_000
-        const val APPROVAL_TIMEOUT_MS = 45_000L
-        const val LOOPBACK = "127.0.0.1"
-        const val LAST_STEP = "One last step: the TV has to let this phone in. Tap Pair with a code to see how."
-        const val FIXED_PORT = 5555
-        const val MAX_RETRIES = 5
-        const val STABLE_NANOS = 30_000_000_000L
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        private const val APPROVAL_TIMEOUT_MS = 45_000L
+        private const val LOOPBACK = "127.0.0.1"
+        private const val LAST_STEP = "One last step: the TV has to let this phone in. Tap Pair with a code to see how."
+        private const val FIXED_PORT = 5555
+        private const val MAX_RETRIES = 5
+        private const val STABLE_NANOS = 30_000_000_000L
     }
 }

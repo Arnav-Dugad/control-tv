@@ -3,6 +3,7 @@ package com.controltv.remote.link
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import computer.iroh.BiStream
 import computer.iroh.Connection
 import computer.iroh.EndpointAddr
 import computer.iroh.EndpointId
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
@@ -23,6 +25,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 data class NearbyTv(val id: String, val name: String, val addresses: List<String>)
 data class TvStatus(val debugging: Boolean, val selfManaged: Boolean, val name: String?)
@@ -99,7 +102,8 @@ object PhoneLink {
      * A port on this phone that leads to the TV's debugging service. Other apps on this phone could reach it too,
      * but the debugging service itself still demands this app's private key.
      */
-    class Tunnel(private val context: Context, private val tv: String, private val ask: Byte) : Closeable {
+    class Tunnel(private val context: Context, private val tv: String, private vararg val ask: Byte) : Closeable {
+        private val prepared = AtomicReference<BiStream?>()
         private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val port: Int get() = server.localPort
 
@@ -110,14 +114,26 @@ object PhoneLink {
                     launch {
                         socket.use {
                             runCatching {
-                                val s = connection(context, tv).openBi()
-                                s.send().writeAll(byteArrayOf(ask))
-                                if (s.recv().readExact(1u)[0] == Ask.YES) s.joinTo(it)
+                                (prepared.getAndSet(null) ?: open())?.joinTo(it)
                             }
                         }
                     }
                 }
             }
+        }
+
+        /** Null when the TV app answers, but finds no such service on the TV. */
+        private suspend fun open(): BiStream? {
+            val s = connection(context, tv).openBi()
+            s.send().writeAll(ask)
+            return s.takeIf { it.recv().readExact(1u)[0] == Ask.YES }
+        }
+
+        /** Gives the TV time to find the service before anything with a time limit connects. */
+        suspend fun prepare(): Boolean = linkErrors {
+            val s = withTimeoutOrNull(60_000) { open() }
+            prepared.set(s)
+            s != null
         }
 
         override fun close() = server.close()
