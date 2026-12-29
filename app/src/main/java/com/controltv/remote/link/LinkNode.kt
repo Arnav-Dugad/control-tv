@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.edit
 import com.controltv.remote.security.EncryptedKeyStore
 import computer.iroh.BiStream
 import computer.iroh.Endpoint
@@ -45,6 +46,12 @@ internal object Ask {
     /** The same, on the port that follows as two bytes. */
     const val DEBUG_PAIRING_AT: Byte = 'R'.code.toByte()
 
+    /** The right to use the remote: then [YES] to take it from whoever has it, or [NO] to only have it when it is free. */
+    const val TURN: Byte = 'C'.code.toByte()
+
+    /** Not a question; the TV simply ends the stream, which shows that it is there. */
+    const val NOTHING: Byte = 0
+
     const val YES: Byte = 1
     const val NO: Byte = 0
 }
@@ -67,7 +74,10 @@ object LinkNode {
             val app = context.applicationContext
             IrohAndroid.installAndroidContext(app)
             val relays = RelayMode.defaultMode().relayMap()
-            val nearest = nearest(relays)
+            // Measuring takes a moment, so start with the one that was quickest last time and check it afterwards.
+            val prefs = app.getSharedPreferences("link", Context.MODE_PRIVATE)
+            val saved = prefs.getString("relay", null)?.let { url -> relays.urls().firstOrNull { it == url } }
+            val nearest = saved?.let(relays::get) ?: nearest(relays)?.also { best -> prefs.edit { putString("relay", best.url) } }
             Endpoint.bind(
                 EndpointOptions(
                     preset = presetN0(), secretKey = secretKey(app), alpns = listOf(PROTOCOL),
@@ -76,16 +86,17 @@ object LinkNode {
             ).also {
                 if (endpoint == null) followNetwork(app)
                 endpoint = it
-                scope.launch { keepRelay(it, relays, nearest != null) }
+                scope.launch { keepRelay(it, relays, nearest?.url, checked = saved == null) { url -> prefs.edit { putString("relay", url) } } }
             }
         }
     }
 
     /**
      * The library's own choice can land on another continent, which makes every button press feel slow whenever
-     * the devices cannot connect directly. So time a connection to each public relay and take the quickest.
+     * the devices cannot connect directly. So time a connection to each public relay and take the quickest, staying
+     * with [current] unless another is clearly better.
      */
-    private suspend fun nearest(relays: RelayMap): RelayConfig? = coroutineScope {
+    private suspend fun nearest(relays: RelayMap, current: String? = null): RelayConfig? = coroutineScope {
         relays.urls().map { url ->
             async {
                 val host = URI(url).host.trimEnd('.')
@@ -95,7 +106,7 @@ object LinkNode {
                 }.getOrNull()
                 best?.let { url to it }
             }
-        }.awaitAll().filterNotNull().minByOrNull { it.second }?.also { Log.i("LinkNode", "Nearest relay ${it.first} at ${it.second / 1_000_000} ms") }
+        }.awaitAll().filterNotNull().minByOrNull { (url, time) -> if (url == current) time * 7 / 10 else time }?.also { Log.i("LinkNode", "Nearest relay ${it.first} at ${it.second / 1_000_000} ms") }
             ?.let { relays.get(it.first) }
     }
 
@@ -103,15 +114,18 @@ object LinkNode {
      * A TV often starts this before its Wi-Fi is up, when nothing can be measured, so choose again once it is.
      * If the chosen relay later goes away while others answer, allow all of them rather than becoming unreachable.
      */
-    private suspend fun keepRelay(endpoint: Endpoint, relays: RelayMap, alreadyChosen: Boolean) {
-        var chosen = alreadyChosen
+    private suspend fun keepRelay(endpoint: Endpoint, relays: RelayMap, current: String?, checked: Boolean, onChosen: (String) -> Unit) {
+        var chosen = current != null && checked
         var misses = 0
         while (!endpoint.isClosed()) {
             delay(if (chosen) 20_000 else 5_000)
             if (!chosen) {
-                val best = nearest(relays) ?: continue
-                relays.urls().filter { it != best.url }.forEach { runCatching { endpoint.removeRelay(it) } }
+                val best = nearest(relays, current) ?: continue
                 chosen = true
+                onChosen(best.url)
+                if (best.url == current) continue
+                runCatching { endpoint.insertRelay(best) }
+                relays.urls().filter { it != best.url }.forEach { runCatching { endpoint.removeRelay(it) } }
             } else {
                 misses = if (endpoint.homeRelayStatus().any { it.isConnected }) 0 else misses + 1
                 if (misses < 3) continue
@@ -142,7 +156,7 @@ object LinkNode {
             override fun onLost(network: Network) = refresh()
         })
 
-    fun refresh() { scope.launch { runCatching { endpoint?.networkChange() } } }
+    fun refresh() { PhoneLink.doubt(); scope.launch { runCatching { endpoint?.networkChange() } } }
 
     fun deviceName(context: Context): String =
         cleanName(Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL)

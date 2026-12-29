@@ -1,16 +1,23 @@
 package com.controltv.remote
 
+import kotlinx.coroutines.async
+import com.controltv.remote.tv.Lasting
+import com.controltv.remote.link.InUse
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.controltv.remote.data.AppPictures
 import com.controltv.remote.data.Quality
 import com.controltv.remote.data.SleepTimer
 import com.controltv.remote.data.SnapshotStore
@@ -22,9 +29,14 @@ import com.controltv.remote.link.LinkNode
 import com.controltv.remote.link.NotAllowed
 import com.controltv.remote.link.PhoneLink
 import com.controltv.remote.net.AddressPolicy
+import com.controltv.remote.scrcpy.AdaptiveQuality
+import com.controltv.remote.scrcpy.AppPicture
 import com.controltv.remote.scrcpy.ControlMessage
+import com.controltv.remote.scrcpy.NowPlaying
 import com.controltv.remote.scrcpy.ScrcpySession
 import com.controltv.remote.scrcpy.TvApp
+import com.controltv.remote.scrcpy.TvReports
+import com.controltv.remote.scrcpy.Volume
 import com.controltv.remote.scrcpy.VideoRenderer
 import com.controltv.remote.security.EncryptedKeyStore
 import com.flyfishxu.kadb.Kadb
@@ -36,10 +48,15 @@ import com.flyfishxu.kadb.exception.AdbPairAuthException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
@@ -53,7 +70,15 @@ sealed interface Link {
     data object Off : Link
     data class Connecting(val message: String) : Link
     data class On(val encrypted: Boolean) : Link
+    /** Another phone has the remote. This one gets it when that one is done, or when someone here takes over. */
+    data class Busy(val by: String) : Link
     data class Failed(val message: String, val canPair: Boolean = false) : Link
+}
+
+/** One line of the connection check. */
+data class CheckStep(val name: String, val state: State = State.WAITING, val detail: String? = null, val fix: Fix? = null) {
+    enum class State { WAITING, RUNNING, GOOD, PROBLEM }
+    enum class Fix { INTERNET, PAIR }
 }
 
 /** An error whose message is already written for the user. */
@@ -73,7 +98,25 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     var current by mutableStateOf<Tv?>(null); private set
     var link by mutableStateOf<Link>(Link.Off); private set
     var mirror by mutableStateOf(true); private set
-    var quality by mutableStateOf(store.quality); private set
+    /** What was asked for in the settings; null leaves the choice to [adaptive]. */
+    var chosenQuality by mutableStateOf(store.quality); private set
+    /** The picture in use right now. */
+    var level by mutableStateOf(store.quality ?: Quality.BALANCED); private set
+    var volume by mutableStateOf<Volume?>(null); private set
+    var playing by mutableStateOf<NowPlaying?>(null); private set
+    var pictures by mutableStateOf<Map<String, AppPicture>>(emptyMap()); private set
+    /** The app is shown as a small screen on top of others. */
+    var floating by mutableStateOf(false)
+    /** The ID of a TV whose code was read by the phone's own camera app. */
+    var scanned by mutableStateOf<String?>(null)
+    /** True while the TV that was just connected opens for the first time. */
+    var justJoined = false
+    /** Set when [scanned] came from this app's own scanner. */
+    var startPairing = false
+    var floatWhenLeaving by mutableStateOf(store.floating); private set
+    var check by mutableStateOf<List<CheckStep>?>(null); private set
+    /** Set while the picture is on screen; returns the frame showing now. */
+    var currentFrame: (() -> Bitmap?)? = null
     var sound by mutableStateOf(store.sound); private set
     var videoSize by mutableStateOf(1280 to 720); private set
     var apps by mutableStateOf<List<TvApp>>(emptyList()); private set
@@ -88,15 +131,21 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     var appLock by mutableStateOf(store.appLock); private set
     var unlocked by mutableStateOf(!store.appLock)
 
-    val renderer = VideoRenderer(
-        requestKeyFrame = { session?.send(ControlMessage.resetVideo()) },
-        onFirstFrame = { hasPicture = true },
-    )
+    val renderer = VideoRenderer(onFirstFrame = { hasPicture = true })
+
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+    private val picturesOnDisk = AppPictures(app)
+    private val levels = Channel<Quality>(Channel.CONFLATED)
+    private var adaptive = AdaptiveQuality(level, Quality.HIGH)
+    private var checking: Job? = null
+    private var fetchingPictures = false
 
     @Volatile private var kadb: Kadb? = null
     @Volatile private var session: ScrcpySession? = null
     private var job: Job? = null
     private var tunnel: PhoneLink.Tunnel? = null
+    private var turn: PhoneLink.Turn? = null
+    private var insist = false
 
     init {
         KadbCert.configure(
@@ -118,23 +167,33 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         snapshotsOnDisk.delete(tv.id)
     }
 
+    /** The app came to the front: connect, or if no TV is chosen yet, get the link to the likeliest one ready. */
+    fun onShown() {
+        if (current != null) connect()
+        else tvs.sortedByDescending { it.id == store.lastUsed }.firstNotNullOfOrNull { it.link }?.let { PhoneLink.warm(app, it) }
+    }
+
     fun open(tv: Tv) {
+        tv.link?.let { PhoneLink.warm(app, it) }
+        store.lastUsed = tv.id
         current = tv
-        apps = store.apps(tv.id)
+        apps = store.apps(tv.id).filter { it.packageName != app.packageName }
         pinned = store.pinned(tv.id)
         sleepTimer = store.sleepTimer(tv.id)
+        viewModelScope.launch(Dispatchers.IO) { loadPictures() }
         connect()
     }
 
     fun leave() {
-        disconnect()
+        closeCheck()
+        disconnect(keepLink = true)
         current = null
     }
 
     fun connect() {
         val tv = current ?: return
         val previous = job
-        disconnect()
+        disconnect(keepLink = link !is Link.Failed)
         link = Link.Connecting("Connecting…")
         job = viewModelScope.launch {
             previous?.join()
@@ -142,22 +201,44 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun disconnect() {
+    /** Takes the remote from the phone that has it. */
+    fun takeOver() { connect(); insist = true }
+
+    fun disconnect(keepLink: Boolean = false) {
         job?.cancel()
+        turn?.release()
+        turn = null
+        insist = false
         link = Link.Off
-        hasPicture = false
+        freezePicture()
         latencyMs = null
+        volume = null
+        playing = null
         closeAsync(session, kadb)
-        PhoneLink.drop()
+        if (!keepLink) PhoneLink.drop()
     }
 
     fun changeMirror(value: Boolean) { mirror = value; restartSession() }
-    fun changePicture(value: Quality) { mirror = true; quality = value; store.quality = value; restartSession() }
+    /** Null means automatic. */
+    fun changePicture(value: Quality?) {
+        chosenQuality = value
+        store.quality = value
+        val target = value ?: startingLevel()
+        if (mirror && session != null) levels.trySend(target) else level = target
+        if (!mirror) changeMirror(true)
+    }
+    fun changeFloating(value: Boolean) { floatWhenLeaving = value; store.floating = value }
     fun changeSound(value: Sound) { sound = value; store.sound = value; restartSession() }
     fun changeSwipePad(value: Boolean) { swipePad = value; store.swipePad = value }
     fun changeAppLock(value: Boolean) { appLock = value; store.appLock = value }
 
-    fun key(action: Int, code: Int, repeat: Int = 0) { session?.send(ControlMessage.key(action, code, repeat)) }
+    /** When a volume key was last used, so the remote can show the level. */
+    var volumeTouched by mutableLongStateOf(-10_000L); private set
+
+    fun key(action: Int, code: Int, repeat: Int = 0) {
+        if (action == ControlMessage.ACTION_DOWN && code in VOLUME_KEYS) volumeTouched = SystemClock.uptimeMillis()
+        session?.send(ControlMessage.key(action, code, repeat))
+    }
     fun press(code: Int) { key(ControlMessage.ACTION_DOWN, code); key(ControlMessage.ACTION_UP, code) }
     fun text(value: String) { ControlMessage.text(value).forEach { session?.send(it) } }
     fun launchApp(app: TvApp) { session?.send(ControlMessage.startApp(app.packageName)) }
@@ -192,10 +273,12 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         loadingApps = true
         background("Could not list the TV's apps") {
             try {
-                val found = ScrcpySession.listApps(connected(), ::serverAsset)
+                val found = ScrcpySession.listApps(connected(), ::serverAsset).filter { it.packageName != app.packageName }
                 withContext(Dispatchers.Main) {
                     if (found.isNotEmpty() && current?.id == tv.id) { apps = found; store.saveApps(tv.id, found) }
                 }
+                loadPictures()
+                fetchPictures()
             } finally {
                 loadingApps = false
             }
@@ -325,8 +408,50 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun restartSession() {
+    /** Keeps the frame showing now as the last picture, to look at until the next live one. */
+    private fun freezePicture() {
+        if (hasPicture) currentFrame?.invoke()?.let(::keepSnapshot)
         hasPicture = false
+    }
+
+    private suspend fun loadPictures() {
+        val names = apps.map { it.packageName }
+        val found = picturesOnDisk.load(names)
+        withContext(Dispatchers.Main) { pictures = pictures + found }
+    }
+
+    /** Asks the TV for the artwork of apps this phone has none of, starting with the ones on the remote itself. */
+    private fun fetchPictures() {
+        if (fetchingPictures) return
+        fetchingPictures = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val k = kadb ?: return@launch
+                val missing = picturesOnDisk.missing((shortcuts + apps).map { it.packageName }.distinct())
+                missing.chunked(40).forEach { some ->
+                    TvReports.pictures(k, some) { name, picture ->
+                        picturesOnDisk.save(name, picture)
+                        viewModelScope.launch { pictures = pictures + (name to picture) }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.i(TAG, "No app pictures: $e")
+            } finally {
+                fetchingPictures = false
+            }
+        }
+    }
+
+    private fun startingLevel(): Quality {
+        val metered = connectivity.isActiveNetworkMetered
+        adaptive = AdaptiveQuality(store.settledQuality(metered), ceiling(metered))
+        return adaptive.level
+    }
+
+    private fun ceiling(metered: Boolean) = if (metered) Quality.BALANCED else Quality.HIGH
+
+    private fun restartSession() {
+        freezePicture()
         val s = session ?: return
         viewModelScope.launch(Dispatchers.IO) { s.close() }
     }
@@ -335,23 +460,33 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         var retries = 0
         var wasConnected = false
         var cutOffs = 0
+        var inUse: InUse? = null
+        levels.tryReceive()
+        level = chosenQuality ?: startingLevel()
         try {
             while (true) {
                 try {
                     val id = tv.link
-                    var selfManaged = true
                     var port = tv.port
+                    inUse?.let { by -> inUse = null; turn = waitForTurn(id!!, by) }
                     link = Link.Connecting(
                         if (wasConnected) "Reconnecting…"
                         else "Connecting… If the TV asks, tick “Always allow from this computer”, then move left to Allow."
                     )
                     val (host, route) = if (id == null) withContext(Dispatchers.IO) { resolve(tv.host) } else {
-                        val status = PhoneLink.status(app, id)
-                        if (tv.name == LinkNode.UNNAMED && status.name != null) rename(tv, status.name)
-                        if (!status.debugging) throw DebuggingOff()
-                        selfManaged = status.selfManaged
                         tunnel?.close()
                         tunnel = withContext(Dispatchers.IO) { PhoneLink.Tunnel(app, id, Ask.DEBUGGING) }.also { port = it.port }
+                        // Both at once, to save a trip to the TV and back.
+                        val ready = coroutineScope {
+                            val opening = async { tunnel!!.prepare() }
+                            if (turn == null) turn = PhoneLink.takeTurn(app, id, insist.also { insist = false })
+                            opening.await()
+                        }
+                        // Only when the TV cannot do it is there a reason to ask why.
+                        if (!ready) {
+                            PhoneLink.status(app, id)
+                            throw DebuggingOff()
+                        }
                         LOOPBACK to AddressPolicy.Route.TAILSCALE
                     }
                     val config = config(tv)
@@ -368,26 +503,40 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                             delay(1000)
                             continue
                         }
-                        throw if (selfManaged) HungUp(e) else DebuggingOff()
+                        throw if (PhoneLink.status(app, id).selfManaged) HungUp(e) else DebuggingOff()
                     }
                     link = Link.On(encrypted = route == AddressPolicy.Route.TAILSCALE)
-                    if (!selfManaged) letTvManageItself()
                     wasConnected = true
                     val since = System.nanoTime()
-                    if (store.apps(tv.id).isEmpty()) loadApps()
+                    if (store.apps(tv.id).isEmpty()) loadApps() else fetchPictures()
                     val reason = coroutineScope {
                         val pinger = launch(Dispatchers.IO) { measureLatency() }
-                        started.ended.await().also { pinger.cancel() }
-                    }
-                    hasPicture = false
-                    if (config != config(tv)) continue // settings changed
+                        val reports = launch(Dispatchers.IO) { followReports() }
+                        if (id != null) launch {
+                            val status = runCatching { PhoneLink.status(app, id) }.getOrNull() ?: return@launch
+                            if (!status.selfManaged || !status.lasting) letTvManageItself()
+                            if (tv.name == LinkNode.UNNAMED && status.name != null) rename(tv, status.name)
+                        }
+                        else launch(Dispatchers.IO) { runCatching { kadb?.shell(Lasting.PHONE_PERMISSION) } }
+                        val mine = turn
+                        val watcher = launch { mine?.lostTo()?.let { throw InUse(it) } }
+                        try { hold(started, tv) } finally { pinger.cancel(); reports.cancel(); watcher.cancel() }
+                    } ?: continue // settings changed
+                    freezePicture()
                     if (System.nanoTime() - since > STABLE_NANOS) retries = 0
                     throw reason
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: InUse) {
+                    freezePicture()
+                    closeAsync(session, kadb)
+                    turn = null
+                    inUse = e
                 } catch (e: Exception) {
                     Log.w(TAG, "Connection problem", e)
                     closeAsync(session, kadb)
+                    turn?.release()
+                    turn = null
                     if (!wasConnected || e is UserError || e is NotAllowed || retries >= MAX_RETRIES) {
                         link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException || e is DebuggingOff || e is HungUp)
                         return
@@ -401,6 +550,18 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Another phone has the remote. Stay ready, and carry on as soon as that phone is done. */
+    private suspend fun waitForTurn(id: String, first: InUse): PhoneLink.Turn? {
+        volume = null
+        playing = null
+        latencyMs = null
+        link = Link.Busy(first.by)
+        while (true) {
+            delay(3000)
+            try { return PhoneLink.takeTurn(app, id, insist = false) } catch (e: InUse) { link = Link.Busy(e.by) }
+        }
+    }
+
     private fun rename(tv: Tv, name: String) {
         val named = tv.copy(name = name)
         save(named)
@@ -408,22 +569,93 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Lets the TV app turn debugging back on after a restart, and update itself. Android would only save the second
-     * permission to disk later, and lose it if the TV restarted before that.
+     * Lets the TV app turn debugging back on after a restart, update itself, and stay reachable however long nobody
+     * connects. Android would only save some of this to disk later, and lose it if the TV restarted before that.
      */
     private fun letTvManageItself() {
         val k = kadb ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                k.shell("pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS; appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow; appops write-settings")
+                k.shell("pm grant ${app.packageName} android.permission.WRITE_SECURE_SETTINGS; appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow; ${Lasting.commands(app.packageName)}; appops write-settings")
             }.onSuccess { if (it.exitCode != 0) Log.w(TAG, "TV app setup: ${it.allOutput}") }.onFailure { Log.w(TAG, "TV app setup failed", it) }
         }
     }
 
-    private fun config(tv: Tv) = ScrcpySession.Config(mirror, quality, sound, tv.display)
+    private fun config(tv: Tv) = ScrcpySession.Config(mirror, level, sound, tv.display)
+
+    /** Stays with a session, and the ones that replace it at another quality. Returns why it ended, or null when the settings changed. */
+    private suspend fun hold(first: ScrcpySession, tv: Tv): Throwable? {
+        var active = first
+        adaptive.onChanged(level)
+        while (true) {
+            val wanted = select<Quality?> {
+                active.ended.onAwait { null }
+                levels.onReceive { it }
+            } ?: return active.ended.await().takeIf { active.config == config(tv) }
+            if (!mirror || wanted == level) continue
+            Log.i(TAG, "Picture: $level to $wanted")
+            if (sound != Sound.OFF) {
+                // The TV lets only one listener capture its sound, so here the old session has to go first.
+                level = wanted
+                withContext(Dispatchers.IO) { active.close() }
+                return null
+            }
+            val next = replace(active, wanted, tv)
+            if (next != null) {
+                val old = active
+                active = next
+                session = next
+                level = wanted
+                if (chosenQuality == null) store.saveSettledQuality(connectivity.isActiveNetworkMetered, wanted)
+                viewModelScope.launch(Dispatchers.IO) { old.close() }
+            }
+            levels.tryReceive()
+            adaptive.onChanged(level)
+        }
+    }
+
+    /** Starts the new picture while the old session still carries every key press, so nothing is interrupted. */
+    private suspend fun replace(old: ScrcpySession, wanted: Quality, tv: Tv): ScrcpySession? {
+        val k = kadb ?: return null
+        old.videoPaused = wanted < level
+        val next = try {
+            withContext(Dispatchers.IO) { ScrcpySession.start(k, ::serverAsset, config(tv).copy(quality = wanted), renderer, events) }
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not change the picture", e)
+            null
+        }
+        if (next != null && withTimeoutOrNull(8_000) { next.live.await() } == null) {
+            withContext(Dispatchers.IO) { next.close() }
+            old.videoPaused = false
+            return null
+        }
+        old.videoPaused = false
+        return next
+    }
+
+    private val events = object : ScrcpySession.Events {
+        override fun onVideoSize(width: Int, height: Int) { videoSize = width to height }
+        override fun onNotice(message: String) { notice = message }
+        override fun onFrame(session: ScrcpySession, ptsUs: Long) {
+            if (chosenQuality != null || session !== this@TvViewModel.session) return
+            adaptive.onFrame(ptsUs, SystemClock.elapsedRealtime())?.let(levels::trySend)
+        }
+    }
+
+    /** What is playing, and how loud. TVs without a recent TV app simply never say. */
+    private suspend fun followReports() {
+        val reports = kadb?.let { k -> runCatching { TvReports.open(k) }.getOrNull() } ?: return
+        coroutineScope {
+            val reader = launch { runCatching { reports.watch({ volume = it }, { playing = it }) }.onFailure { Log.i(TAG, "Reports ended: $it") } }
+            try { reader.join() } finally { withContext(NonCancellable) { runCatching { reports.close() } } }
+        }
+    }
 
     private suspend fun measureLatency() {
         while (true) {
+            if (chosenQuality == null) {
+                (adaptive.limit(ceiling(connectivity.isActiveNetworkMetered)) ?: adaptive.onQuiet(SystemClock.elapsedRealtime()))?.let(levels::trySend)
+            }
             latencyMs = if (current?.link != null) PhoneLink.roundTripMs else kadb?.let { k -> runCatching { ScrcpySession.ping(k) }.getOrNull() }
             delay(4000)
         }
@@ -440,7 +672,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             withContext(Dispatchers.IO) { startSession(host, port, config) }
         } catch (e: IOException) {
-            if (timedOut) throw UserError("The TV did not allow this phone. Try again and choose Allow on the TV.")
+            if (timedOut) throw UserError("The TV did not allow this phone. Try again and choose Allow on the TV. If the TV shows no question, restart it first.")
             throw e
         } finally {
             watchdog.cancel()
@@ -453,9 +685,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
             KadbOptions(tcpKeepAlive = TcpKeepAlive(idleSeconds = 5, intervalSeconds = 3, probeCount = 4)),
         ).also { kadb = it }
         return ScrcpySession.start(
-            k, ::serverAsset, config, renderer,
-            onVideoSize = { w, h -> videoSize = w to h },
-            onNotice = { notice = it },
+            k, ::serverAsset, config, renderer, events,
         ).also { session = it }
     }
 
@@ -472,8 +702,76 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
 
     @Suppress("DEPRECATION")
     fun vpnActive(): Boolean {
-        val cm = app.getSystemService(ConnectivityManager::class.java)
-        return cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+        return connectivity.allNetworks.any { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+    }
+
+    private fun online() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+    fun closeCheck() { checking?.cancel(); check = null }
+
+    /** Tests each part of the way to the TV in turn, stopping at the first that fails. */
+    fun runCheck() {
+        val tv = current ?: return
+        checking?.cancel()
+        val names = listOf("This phone's internet", "Reaching the TV", "The TV's permission", "Remote and picture")
+        var steps = names.map { CheckStep(it) }
+        fun set(i: Int, state: CheckStep.State, detail: String? = null, fix: CheckStep.Fix? = null) {
+            steps = steps.mapIndexed { n, s -> if (n == i) s.copy(state = state, detail = detail, fix = fix) else s }
+            check = steps
+        }
+        checking = viewModelScope.launch {
+            set(0, CheckStep.State.RUNNING)
+            delay(350) // long enough to be read
+            val atHome = tv.link == null
+            if (!online() && !atHome) return@launch set(0, CheckStep.State.PROBLEM, "Your phone is offline. Turn on Wi-Fi or mobile data, then check again.", CheckStep.Fix.INTERNET)
+            set(0, CheckStep.State.GOOD, if (!online()) "Not online, which is fine at home" else if (connectivity.isActiveNetworkMetered) "Online, on a metered network" else "Online")
+
+            set(1, CheckStep.State.RUNNING)
+            var debugging = true
+            try {
+                if (tv.link != null) {
+                    debugging = PhoneLink.status(app, tv.link!!).debugging
+                    // The first path is often a relay; a direct one can take over within a second or two.
+                    if (PhoneLink.relayed == true) delay(1500)
+                    val way = if (PhoneLink.relayed == true) "through a relay, because these networks do not allow a direct link" else "directly"
+                    set(1, CheckStep.State.GOOD, "Connected $way" + (PhoneLink.roundTripMs?.let { ", $it ms" } ?: ""))
+                } else withContext(Dispatchers.IO) {
+                    val (host, _) = resolve(tv.host)
+                    if (link !is Link.On) Socket().use { it.connect(InetSocketAddress(host, tv.port), 6000) }
+                    delay(400) // the TV can mix up connections that follow each other too closely
+                }
+                if (tv.link == null) set(1, CheckStep.State.GOOD, "The TV answers at ${tv.host}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch when (e) {
+                    is NotAllowed -> set(1, CheckStep.State.PROBLEM, "The TV is online, but your phone is no longer on its list. Remove this TV on the first screen, then add it again next to the TV.")
+                    is ConnectException -> set(1, CheckStep.State.PROBLEM, "The TV is there, but Wireless debugging is off or moved to another port. Turn it on, then pair again.", CheckStep.Fix.PAIR)
+                    is UserError -> set(1, CheckStep.State.PROBLEM, e.message)
+                    else -> set(1, CheckStep.State.PROBLEM, "No answer. The TV may be unplugged, offline or in deep sleep. If someone is home, ask them to press a button on its own remote.")
+                }
+            }
+
+            set(2, CheckStep.State.RUNNING)
+            if (!debugging) return@launch set(2, CheckStep.State.PROBLEM, "Wireless debugging is off on the TV. It needs Wi-Fi: turn it on there, then pair with a code.", CheckStep.Fix.PAIR)
+            if (link !is Link.On && link !is Link.Busy) connect()
+            val outcome = withTimeoutOrNull(60_000) { snapshotFlow { link }.first { it is Link.On || it is Link.Failed || it is Link.Busy } }
+            if (outcome is Link.Busy) {
+                set(2, CheckStep.State.GOOD, "This phone may control the TV")
+                return@launch set(3, CheckStep.State.PROBLEM, "Nothing is wrong. ${outcome.by} has the remote right now. Close this and tap Take over, or wait until that phone is done.")
+            }
+            if (outcome !is Link.On) {
+                val failed = outcome as? Link.Failed
+                return@launch set(2, CheckStep.State.PROBLEM, failed?.message ?: "The TV did not say yes in time. Look for a question on its screen.", if (failed?.canPair == true) CheckStep.Fix.PAIR else null)
+            }
+            set(2, CheckStep.State.GOOD, "This phone may control the TV")
+
+            set(3, CheckStep.State.RUNNING)
+            if (!mirror) return@launch set(3, CheckStep.State.GOOD, "The remote works. The picture is switched off in Picture and sound.")
+            val seen = withTimeoutOrNull(15_000) { snapshotFlow { hasPicture }.first { it } }
+            if (seen == null) set(3, CheckStep.State.PROBLEM, "The remote works, but no picture arrived. The TV may be asleep: hold the power button to wake it.")
+            else set(3, CheckStep.State.GOOD, "Everything works. Picture quality: ${level.label.lowercase()}")
+        }
     }
 
     private fun explain(e: Throwable): String = when (e) {
@@ -510,6 +808,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         private const val PORT_WRONG = "Nothing answered on that port. Keep the code on the TV's screen and use the port shown with it."
         private const val TAG = "TvViewModel"
         private const val TIMER_MARK = "control_tv_timer"
+        private val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
         private val SUGGESTED = setOf(
             "com.google.android.youtube.tv", "com.netflix.ninja", "com.amazon.amazonvideo.livingroom",
             "in.startv.hotstar", "com.jio.media.stb.ondemand", "com.sonyliv", "com.disney.disneyplus",

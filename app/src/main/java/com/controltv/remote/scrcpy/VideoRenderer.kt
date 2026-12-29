@@ -8,14 +8,15 @@ import kotlin.concurrent.thread
 
 /**
  * Decodes the TV's H.264 stream onto a surface. The surface can come and go at any time; whenever a
- * new one appears, [requestKeyFrame] asks the TV to restart the stream so the picture returns at once.
+ * new one appears, the TV is asked to restart the stream so the picture returns at once.
  */
-class VideoRenderer(private val requestKeyFrame: () -> Unit, private val onFirstFrame: () -> Unit) {
+class VideoRenderer(private val onFirstFrame: () -> Unit) {
     private class Decoder(val codec: MediaCodec, val output: Thread, @Volatile var running: Boolean = true)
 
     private val lock = Any()
     private var surface: Surface? = null
     private var decoder: Decoder? = null
+    @Volatile private var source: ScrcpySession? = null
     private var width = 0
     private var height = 0
 
@@ -35,14 +36,19 @@ class VideoRenderer(private val requestKeyFrame: () -> Unit, private val onFirst
         }
     }
 
-    fun onSession(session: StreamPacket.Session) = synchronized(lock) {
+    private fun requestKeyFrame() { source?.send(ControlMessage.resetVideo()) }
+
+    /** From here on, shows [from] and ignores whichever session it replaces. The last picture stays until its first one. */
+    fun show(from: ScrcpySession, session: StreamPacket.Session) = synchronized(lock) {
         releaseDecoder()
+        source = from
         width = session.width
         height = session.height
     }
 
-    fun onMedia(packet: StreamPacket.Media) {
+    fun onMedia(from: ScrcpySession, packet: StreamPacket.Media) {
         val failed = synchronized(lock) {
+            if (from !== source) return
             val target = surface?.takeIf { it.isValid } ?: return
             if (packet.isConfig) releaseDecoder()
             if (decoder == null && !packet.isConfig) return
@@ -57,7 +63,12 @@ class VideoRenderer(private val requestKeyFrame: () -> Unit, private val onFirst
         if (failed) requestKeyFrame()
     }
 
-    fun release() = synchronized(lock) { releaseDecoder() }
+    fun release(from: ScrcpySession) = synchronized(lock) {
+        if (from === source) {
+            releaseDecoder()
+            source = null
+        }
+    }
 
     private fun feed(codec: MediaCodec, packet: StreamPacket.Media): Boolean {
         val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)

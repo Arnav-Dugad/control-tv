@@ -20,18 +20,31 @@ import kotlin.random.Random
 class ScrcpySession private constructor(
     private val shell: AdbShellStream,
     private val renderer: VideoRenderer,
-    private val onVideoSize: (Int, Int) -> Unit,
-    private val onNotice: (String) -> Unit,
+    val config: Config,
+    private val events: Events,
 ) : AutoCloseable {
+    interface Events {
+        fun onVideoSize(width: Int, height: Int)
+        fun onFrame(session: ScrcpySession, ptsUs: Long)
+        fun onNotice(message: String)
+    }
+
     data class Config(val mirror: Boolean, val quality: Quality, val sound: Sound, val display: Int = 0)
 
     /** Completes with the reason once the session is over. */
     val ended = CompletableDeferred<Throwable>()
 
+    /** Completes when this session's picture has taken over the screen. */
+    val live = CompletableDeferred<Unit>()
+
+    /** Stops taking in video, which leaves the network to a session that is about to replace this one. */
+    @Volatile var videoPaused = false
+
     private val closed = AtomicBoolean(false)
     private val streams = mutableListOf<AdbStream>()
     private val outgoing = LinkedBlockingQueue<ControlMessage>()
     @Volatile private var lastLog = ""
+    @Volatile private var notInstalled = false
 
     fun send(message: ControlMessage) {
         if (!closed.get()) outgoing.put(message)
@@ -78,13 +91,29 @@ class ScrcpySession private constructor(
         val source = stream.source
         val codec = source.readInt()
         if (codec != CODEC_H264) throw IOException("The TV could not start screen mirroring. $lastLog")
+        // Hold back until the first picture is here in full, so a session that replaces another does so without a gap.
+        var size: StreamPacket.Session? = null
+        val waiting = ArrayList<StreamPacket.Media>()
         while (true) {
+            while (videoPaused && !closed.get()) Thread.sleep(20)
             when (val packet = StreamPacket.read(source)) {
-                is StreamPacket.Session -> {
-                    renderer.onSession(packet)
-                    onVideoSize(packet.width, packet.height)
+                is StreamPacket.Session -> { size = packet; waiting.clear() }
+                is StreamPacket.Media -> {
+                    val start = size
+                    if (start == null) renderer.onMedia(this, packet)
+                    else {
+                        waiting += packet
+                        if (packet.isConfig) continue
+                        size = null
+                        if (closed.get()) return
+                        renderer.show(this, start)
+                        events.onVideoSize(start.width, start.height)
+                        waiting.forEach { renderer.onMedia(this, it) }
+                        waiting.clear()
+                        live.complete(Unit)
+                    }
+                    if (!packet.isConfig) events.onFrame(this, packet.ptsUs)
                 }
-                is StreamPacket.Media -> renderer.onMedia(packet)
             }
         }
     }
@@ -92,7 +121,7 @@ class ScrcpySession private constructor(
     private fun readAudio(stream: AdbStream) {
         val source = stream.source
         if (source.readInt() != CODEC_OPUS) {
-            onNotice("This TV did not allow its sound to be captured")
+            events.onNotice("This TV did not allow its sound to be captured")
             return
         }
         AudioPlayer().use { player ->
@@ -116,6 +145,7 @@ class ScrcpySession private constructor(
             when (val packet = shell.read()) {
                 is AdbShellPacket.Exit -> throw IOException("Remote control stopped on the TV. $lastLog".trim())
                 else -> packet.payload.decodeToString().lines().filter { it.isNotBlank() }.forEach {
+                    if (it.trim() == NOT_INSTALLED) { notInstalled = true; throw IOException("Not installed yet") }
                     Log.i(TAG, "TV: $it")
                     if ("ERROR" in it || "Exception" in it) lastLog = it.trim().take(200)
                 }
@@ -130,7 +160,7 @@ class ScrcpySession private constructor(
             } catch (e: Exception) {
                 if (!closed.get()) Log.w(TAG, "$name stopped", e)
                 if (fatal) ended.complete(e)
-                else if (!closed.get()) onNotice("Sound stopped: ${e.message}")
+                else if (!closed.get()) events.onNotice("Sound stopped: ${e.message}")
             }
         }
     }
@@ -140,7 +170,7 @@ class ScrcpySession private constructor(
         if (!closed.compareAndSet(false, true)) return
         ended.complete(IOException("Closed"))
         outgoing.put(ControlMessage.resetVideo()) // wakes the writer so it can exit
-        renderer.release()
+        renderer.release(this)
         synchronized(streams) { streams.toList() }.forEach { runCatching { it.close() } }
         runCatching { shell.close() }
     }
@@ -151,6 +181,10 @@ class ScrcpySession private constructor(
         const val SERVER_SHA256 = "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56"
         const val SERVER_ASSET = "scrcpy-server.bin"
         private const val REMOTE_PATH = "/data/local/tmp/control-tv-server.jar"
+        /** adb leaves pushed files writable by everyone, so close that before trusting the hash. */
+        private const val REMOTE_HASH = "chmod 400 $REMOTE_PATH && sha256sum $REMOTE_PATH"
+        private const val HASH_MATCHES = "[ \"\$($REMOTE_HASH | cut -c1-64)\" = $SERVER_SHA256 ]"
+        private const val NOT_INSTALLED = "control-tv-not-installed"
         private const val CODEC_H264 = 0x68323634
         private const val CODEC_OPUS = 0x6F707573
         private const val CONNECT_ATTEMPTS = 100
@@ -161,21 +195,24 @@ class ScrcpySession private constructor(
             server: () -> InputStream,
             config: Config,
             renderer: VideoRenderer,
-            onVideoSize: (Int, Int) -> Unit,
-            onNotice: (String) -> Unit,
+            events: Events,
         ): ScrcpySession {
-            installServer(kadb, server)
-            val scid = Random.nextInt(0, Int.MAX_VALUE)
-            val shell = kadb.openShell(command(arguments(scid, config)))
-            val session = ScrcpySession(shell, renderer, onVideoSize, onNotice)
-            try {
-                session.worker("log") { session.readLog() }
-                session.open(kadb, scid, config)
-            } catch (e: Throwable) {
-                session.close()
-                throw e
+            repeat(2) { attempt ->
+                val scid = Random.nextInt(0, Int.MAX_VALUE)
+                // Checked and started in one go, which saves a slow link two round trips.
+                val shell = kadb.openShell("$HASH_MATCHES && ${command(arguments(scid, config))}; echo $NOT_INSTALLED")
+                val session = ScrcpySession(shell, renderer, config, events)
+                try {
+                    session.worker("log") { session.readLog() }
+                    session.open(kadb, scid, config)
+                    return session
+                } catch (e: Throwable) {
+                    session.close()
+                    if (!session.notInstalled || attempt > 0) throw e
+                    installServer(kadb, server)
+                }
             }
-            return session
+            throw IOException("The helper file on the TV failed its security check")
         }
 
         /** Round trip in ms: the TV answers a request for a socket that does not exist straight away. */
@@ -217,7 +254,7 @@ class ScrcpySession private constructor(
         }
 
         private fun command(args: List<String>) =
-            "CLASSPATH=$REMOTE_PATH app_process / com.genymobile.scrcpy.Server $SERVER_VERSION ${args.joinToString(" ")}"
+            "CLASSPATH=$REMOTE_PATH exec app_process / com.genymobile.scrcpy.Server $SERVER_VERSION ${args.joinToString(" ")}"
 
         /** Runs only the exact server build this app ships, re-sending it if the TV's copy differs. */
         private fun installServer(kadb: Kadb, server: () -> InputStream) {
@@ -226,7 +263,6 @@ class ScrcpySession private constructor(
             if (remoteHash(kadb) != SERVER_SHA256) throw IOException("The helper file on the TV failed its security check")
         }
 
-        /** adb leaves pushed files writable by everyone, so close that before trusting the hash. */
-        private fun remoteHash(kadb: Kadb) = kadb.shell("chmod 400 $REMOTE_PATH && sha256sum $REMOTE_PATH").output.substringBefore(' ').trim()
+        private fun remoteHash(kadb: Kadb) = kadb.shell(REMOTE_HASH).output.substringBefore(' ').trim()
     }
 }

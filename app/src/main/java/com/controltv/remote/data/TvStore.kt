@@ -25,8 +25,8 @@ data class Tv(
 data class SleepTimer(val endsAt: Long, val pid: Int)
 
 enum class Quality(val label: String, val maxSize: Int, val bitRate: Int, val fps: Int) {
-    SAVER("Data saver", 854, 1_000_000, 24),
-    BALANCED("Balanced", 1280, 3_000_000, 30),
+    SAVER("Low", 854, 1_000_000, 24),
+    BALANCED("Medium", 1280, 3_000_000, 30),
     HIGH("High", 1920, 8_000_000, 60),
 }
 
@@ -46,9 +46,25 @@ class TvStore(context: Context) {
             }).toString())
         }
 
-    var quality: Quality
-        get() = Quality.entries.firstOrNull { it.name == prefs.getString("quality", null) } ?: Quality.BALANCED
-        set(value) = prefs.edit { putString("quality", value.name) }
+    /** Null lets the app choose, which it does unless told otherwise. */
+    var quality: Quality?
+        get() = quality("quality")
+        set(value) = prefs.edit { putString("quality", value?.name) }
+
+    private fun quality(key: String) = Quality.entries.firstOrNull { it.name == prefs.getString(key, null) }
+
+    /** What the automatic choice last settled on, so the next connection starts there. */
+    fun settledQuality(metered: Boolean): Quality = quality("settled_$metered") ?: if (metered) Quality.BALANCED else Quality.HIGH
+    fun saveSettledQuality(metered: Boolean, value: Quality) = prefs.edit { putString("settled_$metered", value.name) }
+
+    var lastUsed: String?
+        get() = prefs.getString("last", null)
+        set(value) = prefs.edit { putString("last", value) }
+
+    /** Keeps a small screen on top when leaving the app. */
+    var floating: Boolean
+        get() = prefs.getBoolean("floating", true)
+        set(value) = prefs.edit { putBoolean("floating", value) }
 
     var sound: Sound
         get() = Sound.entries.firstOrNull { it.name == prefs.getString("sound", null) } ?: Sound.OFF

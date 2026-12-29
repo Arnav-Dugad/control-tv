@@ -1,8 +1,12 @@
 package com.controltv.remote.ui
 
-import android.view.HapticFeedbackConstants
+import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -19,11 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Dp
@@ -55,9 +64,10 @@ private const val OK = KeyEvent.KEYCODE_DPAD_CENTER
  * colours; in swipe mode it relaxes into a soft square that follows the finger.
  */
 @Composable
-fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Modifier) {
+fun DirectionPad(vm: TvViewModel, size: Dp, glow: () -> Color, modifier: Modifier = Modifier, onMove: () -> Unit) {
     val swipe = vm.swipePad
-    val view = LocalView.current
+    val haptics = rememberHaptics()
+    val loudness = rememberLoudness(vm)
     var pressed by remember { mutableStateOf<Int?>(null) }
     var finger by remember { mutableStateOf<Offset?>(null) }
     var lastFinger by remember { mutableStateOf(Offset.Zero) }
@@ -74,8 +84,6 @@ fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Mo
     if (direction != null) lastDirection = direction
     val shape = RoundedCornerShape(percent = (50 - 34 * morph.coerceIn(0f, 1f)).toInt())
 
-    fun haptic(kind: Int) { view.performHapticFeedback(kind) }
-
     val gesture = if (swipe) Modifier.pointerInput(Unit) {
         val step = 42.dp.toPx()
         coroutineScope {
@@ -89,7 +97,7 @@ fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Mo
                 val holder = launch {
                     delay(480)
                     held = true
-                    haptic(HapticFeedbackConstants.LONG_PRESS)
+                    haptics.hold()
                     vm.key(ControlMessage.ACTION_DOWN, OK)
                 }
                 var finished = false
@@ -105,26 +113,27 @@ fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Mo
                             moved = true
                             anchor = change.position
                             vm.press(Direction.of(delta).code)
-                            haptic(HapticFeedbackConstants.CLOCK_TICK)
+                            haptics.tick()
+                            onMove()
                         }
                     }
                 } finally {
                     holder.cancel()
                     finger = null
                     if (held) vm.key(ControlMessage.ACTION_UP, OK)
-                    else if (finished && !moved) { vm.press(OK); haptic(HapticFeedbackConstants.KEYBOARD_PRESS) }
+                    else if (finished && !moved) { vm.press(OK); haptics.firm() }
                 }
             }
         }
     } else Modifier.pointerInput(Unit) {
-        holdKeys(vm, { pressed = it; if (it != null) haptic(HapticFeedbackConstants.KEYBOARD_PRESS) }) { at ->
+        holdKeys(vm, { pressed = it; if (it == OK) haptics.firm() else if (it != null) { haptics.tick(); onMove() } }) { at ->
             val v = at - Offset(this.size.width / 2f, this.size.height / 2f)
             if (hypot(v.x, v.y) < this.size.width * 0.21f) OK else Direction.of(v).code
         }
     }
 
     Box(
-        modifier.size(size)
+        modifier.size(size).drawBehind { loudness.draw(this, morph.coerceIn(0f, 1f)) }
             .graphicsLayer {
                 rotationX = tiltX; rotationY = tiltY; scaleX = sink; scaleY = sink
                 cameraDistance = 14 * density
@@ -135,11 +144,11 @@ fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Mo
                 val at = if (swipe) lastFinger
                 else center + Offset(lastDirection.x * this.size.width * 0.5f, lastDirection.y * this.size.height * 0.5f)
                 if (light > 0f) drawCircle(
-                    Brush.radialGradient(listOf(glow.copy(alpha = 0.62f * light), Color.Transparent), at, this.size.width * 0.48f),
+                    Brush.radialGradient(listOf(glow().copy(alpha = 0.62f * light), Color.Transparent), at, this.size.width * 0.48f),
                     this.size.width * 0.48f, at,
                 )
             }
-            .border(1.dp, Brush.verticalGradient(listOf(Tone.Rim, Tone.Surface)), shape)
+            .border(1.dp, Brush.verticalGradient(listOf(Tone.Rim, Tone.Surface)), shape).keySurface(shape)
             .semantics(mergeDescendants = true) {
                 contentDescription = if (swipe) "Swipe pad" else "Direction pad"
                 onClick("Select") { vm.press(OK); true }
@@ -161,32 +170,96 @@ fun DirectionPad(vm: TvViewModel, size: Dp, glow: Color, modifier: Modifier = Mo
                 tint = Tone.Text,
             )
         }
-        val okScale by animateFloatAsState(if (pressed == OK) 0.9f else 1f, Bouncy, label = "ok")
+        val okDepth = rememberKeyDepth(pressed == OK)
         Box(
             Modifier.size(size * 0.38f).graphicsLayer {
                 alpha = 1f - morph.coerceIn(0f, 1f)
-                scaleX = okScale * (1f - 0.4f * morph); scaleY = scaleX
-            }.clip(CircleShape).background(Tone.Lamp),
+                scaleX = (1f - 0.09f * okDepth.value) * (1f - 0.4f * morph); scaleY = scaleX
+            }.clip(CircleShape).background(Tone.Lamp).keySurface(CircleShape, okDepth),
             Alignment.Center,
-        ) { Text("OK", color = Tone.OnLamp, style = MaterialTheme.typography.titleLarge) }
+        ) {
+            AnimatedContent(loudness.label, transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) }, label = "ok text") { volume ->
+                if (volume == MUTED) Icon(painterResource(R.drawable.ic_mute), "Muted", tint = Tone.OnLamp)
+                else Text(volume ?: "OK", color = Tone.OnLamp, style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+            }
+        }
         if (morph > 0.05f) Text(
-            "Swipe to move\nTap to select",
+            loudness.label?.let { if (it == MUTED) "Muted" else "Volume $it" } ?: "Swipe to move\nTap to select",
             Modifier.graphicsLayer { alpha = morph.coerceIn(0f, 1f) * (1f - light) },
             color = Tone.Muted, style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }
 
+private const val MUTED = "muted"
+
+/** The volume as a ring of light around the pad. It appears when the volume changes, from the phone or the TV's own remote. */
+private class Loudness {
+    val shown = Animatable(0f)
+    val fill = Animatable(0f)
+    var label by mutableStateOf<String?>(null)
+    private val outline = Path()
+    private val lit = Path()
+    private val measure = PathMeasure()
+
+    fun draw(scope: DrawScope, square: Float): Unit = with(scope) {
+        if (shown.value <= 0.01f) return
+        val gap = 7.dp.toPx() * shown.value
+        val corner = (size.width / 2 + gap) * (1f - 0.68f * square)
+        val left = -gap; val top = -gap; val right = size.width + gap; val bottom = size.height + gap
+        // Starts at the middle of the top, so the ring fills like a clock.
+        outline.reset()
+        outline.moveTo(center.x, top)
+        outline.lineTo(right - corner, top)
+        outline.arcTo(Rect(right - 2 * corner, top, right, top + 2 * corner), -90f, 90f, false)
+        outline.lineTo(right, bottom - corner)
+        outline.arcTo(Rect(right - 2 * corner, bottom - 2 * corner, right, bottom), 0f, 90f, false)
+        outline.lineTo(left + corner, bottom)
+        outline.arcTo(Rect(left, bottom - 2 * corner, left + 2 * corner, bottom), 90f, 90f, false)
+        outline.lineTo(left, top + corner)
+        outline.arcTo(Rect(left, top, left + 2 * corner, top + 2 * corner), 180f, 90f, false)
+        outline.close()
+        measure.setPath(outline, false)
+        lit.reset()
+        measure.getSegment(0f, measure.length * fill.value.coerceIn(0f, 1f), lit, true)
+        drawPath(outline, Tone.Rim.copy(alpha = 0.7f * shown.value), style = Stroke(4.dp.toPx()))
+        if (fill.value > 0.004f) {
+            drawPath(lit, Tone.Lamp.copy(alpha = 0.22f * shown.value), style = Stroke(11.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(lit, Tone.Lamp.copy(alpha = shown.value), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+}
+
+@Composable
+private fun rememberLoudness(vm: TvViewModel): Loudness {
+    val loudness = remember { Loudness() }
+    val volume = vm.volume
+    var last by remember { mutableStateOf(volume) }
+    LaunchedEffect(volume) { if (volume != null) loudness.fill.animateTo(volume.fraction, spring(0.72f, 420f)) }
+    LaunchedEffect(volume, vm.volumeTouched) {
+        val changed = last != null && volume != null && last != volume
+        val touched = SystemClock.uptimeMillis() - vm.volumeTouched < 1000
+        last = volume
+        if (volume == null || !(changed || touched)) { loudness.shown.animateTo(0f); loudness.label = null; return@LaunchedEffect }
+        loudness.label = if (volume.muted) MUTED else "${volume.level}"
+        loudness.shown.animateTo(1f, spring(0.7f, 700f))
+        delay(1300)
+        loudness.label = null
+        loudness.shown.animateTo(0f, tween(420))
+    }
+    return loudness
+}
+
 /** A tall rocker with a third key in its middle. */
 @Composable
 fun Rocker(vm: TvViewModel, height: Dp, top: Triple<Int, String, Int>, middle: Triple<Int, String, Int>, bottom: Triple<Int, String, Int>, name: String? = null) {
-    Column(Modifier.width(62.dp).height(height).clip(RoundedCornerShape(31.dp)).background(Tone.Surface)) {
+    Column(Modifier.width(62.dp).height(height).clip(RoundedCornerShape(31.dp)).background(Tone.Surface).keySurface(RoundedCornerShape(31.dp))) {
         listOf(top, middle, bottom).forEach { key ->
             val (icon, label, code) = key
             KeyButton(
                 vm, icon, label, code, Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(26.dp),
                 tint = if (code == middle.third) Tone.Muted else Tone.Text,
-                text = name?.let { if (key === top) "$it +" else if (key === bottom) "$it −" else null },
+                raised = false, text = name?.let { if (key === top) "$it +" else if (key === bottom) "$it −" else null },
             )
         }
     }
@@ -195,11 +268,11 @@ fun Rocker(vm: TvViewModel, height: Dp, top: Triple<Int, String, Int>, middle: T
 /** Turning a TV off from far away can make it unreachable, so power needs a deliberate hold. */
 @Composable
 fun PowerButton(vm: TvViewModel) {
-    val view = LocalView.current
+    val haptics = rememberHaptics()
     val fill = remember { Animatable(0f) }
     fun toggle() {
         vm.press(KeyEvent.KEYCODE_POWER)
-        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        haptics.done()
     }
     Box(
         Modifier.size(48.dp).clip(CircleShape).background(Tone.Surface.copy(alpha = 0.85f))
@@ -208,7 +281,7 @@ fun PowerButton(vm: TvViewModel) {
                     drawCircle(Tone.Danger.copy(alpha = 0.22f), this.size.minDimension / 2 * fill.value)
                     drawArc(
                         Tone.Danger, -90f, 360f * fill.value, false,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(4.dp.toPx()),
+                        style = Stroke(4.dp.toPx()),
                     )
                 }
             }

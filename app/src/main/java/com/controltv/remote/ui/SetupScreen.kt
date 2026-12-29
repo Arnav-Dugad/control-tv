@@ -5,8 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -28,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -35,10 +35,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,13 +62,34 @@ private const val TAILSCALE = "com.tailscale.ipn"
 
 private const val DOWNLOAD = "github.com/Arnav-Dugad/control-tv"
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
-    val pager = rememberPagerState { 3 }
+fun SetupScreen(vm: TvViewModel, shared: SharedTransitionScope, screen: AnimatedVisibilityScope, canClose: Boolean, onClose: () -> Unit) {
+    val pager = rememberPagerState(if (vm.scanned != null) 2 else 0) { 3 }
+    val haptics = rememberHaptics()
+    var joined by remember { mutableStateOf<Tv?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    val charge = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var byAddress by remember { mutableStateOf(false) }
     fun go(page: Int) { scope.launch { pager.animateScrollToPage(page, animationSpec = spring(0.9f, 220f)) } }
-    fun done(tv: Tv) { vm.save(tv); onClose(); vm.open(tv) }
+    fun open(tv: Tv) { vm.save(tv); onClose(); vm.open(tv) }
+
+    /** The connected moment: light runs up the cable, the TV comes on, and its screen grows into the live picture. */
+    fun done(tv: Tv) {
+        joined = tv
+        scope.launch {
+            val pulses = launch { for (i in 0..9) { haptics.rise(i / 9f); delay(150L - i * 10) } }
+            charge.animateTo(1f, tween(1050, easing = FastOutSlowInEasing))
+            pulses.cancel()
+            haptics.done()
+            charge.animateTo(1.35f, spring(0.4f, 300f))
+            delay(200)
+            vm.justJoined = true
+            open(tv)
+        }
+    }
+    LaunchedEffect(vm.scanned) { if (vm.scanned != null) pager.scrollToPage(2) }
     BackHandler(pager.currentPage > 0) { if (byAddress) byAddress = false else go(pager.currentPage - 1) }
 
     Column(
@@ -78,10 +104,26 @@ fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
                     Box(Modifier.size(width, 8.dp).clip(CircleShape).background(color))
                 }
             }
-            if (canClose) RoundIcon(R.drawable.ic_close, "Close setup", onClick = onClose)
+            if (canClose && joined == null) RoundIcon(R.drawable.ic_close, "Close setup", onClick = onClose)
         }
-        Illustration({ (pager.currentPage + pager.currentPageOffsetFraction) * 1.5f }, Modifier.fillMaxWidth().weight(0.7f, fill = false).heightIn(max = 280.dp).fillMaxHeight())
-        HorizontalPager(pager, Modifier.weight(1f)) { page ->
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(0.7f, fill = false).heightIn(max = 280.dp).fillMaxHeight()) {
+            Illustration({ (pager.currentPage + pager.currentPageOffsetFraction) * 1.5f }, { charge.value }, Modifier.fillMaxSize())
+            joined?.let { tv ->
+                val at = tvScreen(Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()), 1f)
+                with(LocalDensity.current) {
+                    val frame = with(shared) { Modifier.sharedBounds(rememberSharedContentState("tv-${tv.id}"), screen, boundsTransform = { _, _ -> spring(0.82f, 110f) }) }
+                    Box(
+                        Modifier.offset(at.left.toDp(), at.top.toDp()).size(at.width.toDp(), at.height.toDp()).then(frame).clip(RoundedCornerShape(10.dp))
+                            .graphicsLayer { alpha = (charge.value * 2f - 1f).coerceIn(0f, 1f) }.background(Tone.Lamp),
+                    )
+                }
+            }
+        }
+        if (joined != null) Column(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
+            Entrance(0) { Text("Connected", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.displaySmall) }
+            Entrance(2) { Text(joined!!.name, color = Tone.Lamp, style = MaterialTheme.typography.titleLarge) }
+        }
+        else HorizontalPager(pager, Modifier.weight(1f)) { page ->
             Column(Modifier.fillMaxSize().widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
                 when (page) {
                     0 -> {
@@ -94,7 +136,7 @@ fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
                         Step(2, "In it, go to $DOWNLOAD and install the latest release.")
                         Step(3, "Open Control TV on the TV.")
                     }
-                    else -> if (byAddress) ByAddress(vm, ::done) else FindTv(vm, active = pager.currentPage == 2, onAddress = { byAddress = true }, onDone = ::done)
+                    else -> if (byAddress) ByAddress(vm, ::open) else FindTv(vm, active = pager.currentPage == 2, onScan = { scanning = true }, onAddress = { byAddress = true }, onDone = ::done)
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -104,11 +146,14 @@ fun SetupScreen(vm: TvViewModel, canClose: Boolean, onClose: () -> Unit) {
             Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(horizontal = 26.dp, vertical = 16.dp),
         ) { go(pager.currentPage + 1) }
     }
+    AnimatedVisibility(scanning, enter = fadeIn(tween(220)) + scaleIn(spring(0.85f, 350f), 0.94f), exit = fadeOut(tween(200))) {
+        Scanner({ vm.scanned = it; vm.startPairing = true; scanning = false }) { scanning = false }
+    }
 }
 
 /** Lists TVs that have Control TV open, then shows the number to compare with the one on the TV. */
 @Composable
-private fun FindTv(vm: TvViewModel, active: Boolean, onAddress: () -> Unit, onDone: (Tv) -> Unit) {
+private fun FindTv(vm: TvViewModel, active: Boolean, onScan: () -> Unit, onAddress: () -> Unit, onDone: (Tv) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tvs by produceState(emptyList<NearbyTv>(), active) { if (active) PhoneLink.nearby(context).collect { value = it } }
@@ -139,6 +184,12 @@ private fun FindTv(vm: TvViewModel, active: Boolean, onAddress: () -> Unit, onDo
         }
     }
 
+    val scanned = vm.scanned
+    LaunchedEffect(scanned) {
+        // A code scanned here is asked for at once. One opened from outside the app waits for a tap.
+        if (scanned != null && vm.startPairing) { vm.startPairing = false; pair(tvs.firstOrNull { it.id == scanned } ?: NearbyTv(scanned, "your TV", emptyList())) }
+    }
+
     val chosen = choice
     if (chosen != null) {
         Page(if (code == null) "Asking ${chosen.name}…" else "Same number on the TV?", if (code == null) "This takes a few seconds." else "If it matches, choose Allow on the TV.")
@@ -148,11 +199,13 @@ private fun FindTv(vm: TvViewModel, active: Boolean, onAddress: () -> Unit, onDo
         if (code == null) LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = Tone.Raised)
         return
     }
-    Page("Choose your TV", "Open Control TV on the TV, on the same Wi-Fi as this phone. You only do this once.")
+    Page("Find your TV", "Open Control TV on the TV. You only do this once.")
     problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
-    tvs.forEach { tv ->
+    if (scanned == null) PrimaryButton("Scan the code on the TV", Modifier.fillMaxWidth(), onClick = onScan)
+    val shown = if (scanned != null && tvs.none { it.id == scanned }) listOf(NearbyTv(scanned, "The TV you scanned", emptyList())) + tvs else tvs
+    shown.forEach { tv ->
         Row(
-            Modifier.fillMaxWidth().pressable(onClick = { pair(tv) }).clip(RoundedCornerShape(22.dp)).background(Tone.Surface).padding(20.dp),
+            Modifier.fillMaxWidth().pressable(shape = RoundedCornerShape(22.dp), fill = Tone.Surface) { pair(tv) }.padding(20.dp),
             Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
         ) {
             Icon(painterResource(R.drawable.ic_tv), null, tint = Tone.Lamp)
@@ -160,13 +213,14 @@ private fun FindTv(vm: TvViewModel, active: Boolean, onAddress: () -> Unit, onDo
             Icon(painterResource(R.drawable.ic_right), null, tint = Tone.Muted)
         }
     }
-    if (tvs.isEmpty()) {
+    if (scanned != null) QuietButton("Scan another code", Modifier.fillMaxWidth(), onClick = onScan)
+    if (shown.isEmpty()) {
         LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = Tone.Raised)
-        Text("Looking for your TV…", color = Tone.Muted, style = MaterialTheme.typography.bodyMedium)
+        Text("Also looking for it on this Wi-Fi…", color = Tone.Muted, style = MaterialTheme.typography.bodyMedium)
     }
     if (typing) {
         val id = PhoneLink.validId(typed.filterNot(Char::isWhitespace))
-        Field(typed, { typed = it }, "TV ID", placeholder = "Shown at the bottom of the TV's screen", keyboard = KeyboardOptions(autoCorrectEnabled = false))
+        Field(typed, { typed = it }, "TV ID", placeholder = "Shown under the code on the TV", keyboard = KeyboardOptions(autoCorrectEnabled = false))
         PrimaryButton("Connect", Modifier.fillMaxWidth(), id != null) { pair(NearbyTv(id!!, "your TV", emptyList())) }
     } else QuietButton("Type the TV's ID instead", Modifier.fillMaxWidth()) { typing = true }
     QuietButton("Use Tailscale or a home address", Modifier.fillMaxWidth(), onClick = onAddress)
@@ -223,9 +277,16 @@ private fun Status(on: Boolean, yes: String, no: String) {
     }
 }
 
+/** Where the TV's screen sits in the picture above the steps. */
+private fun tvScreen(size: Size, near: Float): Rect {
+    val u = minOf(size.width / 390f, size.height / 260f)
+    val at = Offset(size.width / 2 - 158 * u + 12 * u * near + 5 * u, size.height / 2 - 92 * u + 5 * u)
+    return Rect(at, Size(186 * u, 102 * u))
+}
+
 /** One scene that develops with the steps: devices apart, a tunnel joins them, the TV lights up, light flows. */
 @Composable
-private fun Illustration(progressOf: () -> Float, modifier: Modifier) {
+private fun Illustration(progressOf: () -> Float, chargeOf: () -> Float, modifier: Modifier) {
     val flow by rememberInfiniteTransition(label = "flow").animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "flow")
     val path = remember { Path() }
     val drawn = remember { Path() }
@@ -233,7 +294,8 @@ private fun Illustration(progressOf: () -> Float, modifier: Modifier) {
     Canvas(modifier) {
         val progress = progressOf()
         val tunnel = progress.coerceIn(0f, 1f)
-        val lit = (progress - 1f).coerceIn(0f, 1f)
+        val charge = chargeOf()
+        val lit = (progress - 1f).coerceIn(0f, 1f) * (0.55f - 2f * charge).coerceAtLeast((charge * 2f - 1f).coerceIn(0.2f, 1f))
         val near = (progress / 3f).coerceIn(0f, 1f)
         val u = minOf(size.width / 390f, size.height / 260f)
         val mid = center
@@ -243,7 +305,8 @@ private fun Illustration(progressOf: () -> Float, modifier: Modifier) {
         val phoneAt = Offset(mid.x + 104 * u - 12 * u * near, mid.y - 6 * u)
         val glowAt = Offset(tvAt.x + tv.width / 2, tvAt.y + tv.height / 2)
         val glow = 0.10f + 0.45f * lit
-        drawCircle(Brush.radialGradient(listOf(Tone.Lamp.copy(alpha = glow), Color.Transparent), glowAt, 210 * u), 210 * u, glowAt)
+        val reach = 210 * u * (1f + 0.5f * (charge - 0.6f).coerceAtLeast(0f))
+        drawCircle(Brush.radialGradient(listOf(Tone.Lamp.copy(alpha = glow.coerceIn(0f, 1f)), Color.Transparent), glowAt, reach), reach, glowAt)
 
         val from = Offset(tvAt.x + tv.width / 2, tvAt.y + tv.height + 12 * u)
         val to = Offset(phoneAt.x, phoneAt.y + phone.height * 0.62f)
@@ -253,7 +316,14 @@ private fun Illustration(progressOf: () -> Float, modifier: Modifier) {
         drawPath(path, Tone.Rim, style = Stroke(7 * u, cap = StrokeCap.Round))
         drawn.reset(); measure.getSegment(0f, measure.length * tunnel, drawn, true)
         drawPath(drawn, Tone.Lamp, style = Stroke(7 * u, cap = StrokeCap.Round))
-        if (tunnel > 0.99f) repeat(3) {
+        if (charge > 0f) {
+            // From the phone at the far end toward the TV, a bright head with a glow around it.
+            val head = measure.length * (1f - (charge * 1.7f).coerceAtMost(1f))
+            drawn.reset(); measure.getSegment(head, measure.length, drawn, true)
+            drawPath(drawn, Tone.Lamp.copy(alpha = 0.28f), style = Stroke(20 * u, cap = StrokeCap.Round))
+            drawPath(drawn, Color(0xFFFFE3C2), style = Stroke(7 * u, cap = StrokeCap.Round))
+        }
+        else if (tunnel > 0.99f) repeat(3) {
             drawCircle(Tone.OnLamp, 2 * u, measure.getPosition(measure.length * ((flow + it / 3f) % 1f)))
         }
 

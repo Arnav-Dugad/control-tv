@@ -1,0 +1,103 @@
+package com.controltv.remote.scrcpy
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import android.util.Base64
+import com.flyfishxu.kadb.Kadb
+import com.flyfishxu.kadb.shell.AdbShellPacket
+import com.flyfishxu.kadb.shell.AdbShellStream
+import org.json.JSONObject
+import java.io.Closeable
+
+data class Volume(val level: Int, val max: Int, val muted: Boolean) {
+    val fraction get() = if (muted || max <= 0) 0f else level.toFloat() / max
+}
+
+data class NowPlaying(
+    val packageName: String, val app: String, val title: String, val by: String, val playing: Boolean, val skips: Boolean,
+    val duration: Long, val art: Bitmap?, private val position: Long, private val speed: Float, private val at: Long,
+) {
+    /** Where playback is at this moment, counted on from the last report. */
+    fun positionAt(now: Long): Long = (position + if (playing) ((now - at) * speed).toLong() else 0).let { if (duration > 0) it.coerceAtMost(duration) else it }
+
+    companion object {
+        fun from(json: JSONObject, before: NowPlaying?, now: Long): NowPlaying {
+            val art = if (json.optBoolean("newArt")) json.optString("art").takeIf { it.isNotEmpty() }?.let(TvReports::picture) else before?.art
+            return NowPlaying(
+                json.getString("pkg"), json.optString("app"), json.optString("title"), json.optString("by"), json.optBoolean("on"), json.optBoolean("skips"),
+                json.optLong("duration"), art, json.optLong("position"), json.optDouble("speed", 1.0).toFloat(), now,
+            )
+        }
+    }
+}
+
+/** An app's own artwork. [wide] pictures fill the tile; others are icons that sit on it. */
+class AppPicture(val bitmap: Bitmap, val wide: Boolean)
+
+/** The phone's side of [com.controltv.remote.tv.Reporter]. Does nothing on a TV without a recent Control TV app. */
+class TvReports private constructor(private val shell: AdbShellStream) : Closeable {
+    /** Blocks until the link or the TV's helper ends. */
+    fun watch(onVolume: (Volume) -> Unit, onPlaying: (NowPlaying?) -> Unit) {
+        var playing: NowPlaying? = null
+        lines(shell) { line ->
+            val json = JSONObject(line)
+            json.optJSONArray("volume")?.let { onVolume(Volume(it.getInt(0), it.getInt(1), it.getBoolean(2))) }
+            if (json.has("playing")) {
+                playing = json.optJSONObject("playing")?.let { NowPlaying.from(it, playing, SystemClock.elapsedRealtime()) }
+                onPlaying(playing)
+            }
+        }
+    }
+
+    override fun close() = shell.close()
+
+    companion object {
+        private const val APP = "com.controltv.remote"
+        /** The first TV app that brings the reporter. */
+        private const val FIRST_VERSION = 9
+        private const val MAX_LINE = 1 shl 20
+        private val PACKAGE = Regex("""[A-Za-z][\w.]*""")
+
+        fun open(kadb: Kadb) = TvReports(kadb.openShell(command("watch")))
+
+        /** Sends each app's picture as it arrives. */
+        fun pictures(kadb: Kadb, packages: List<String>, onPicture: (String, AppPicture) -> Unit) {
+            val asked = packages.filter(PACKAGE::matches).toSet()
+            if (asked.isEmpty()) return
+            kadb.openShell(command("pictures ${asked.joinToString(" ")}")).use { shell ->
+                lines(shell) { line ->
+                    val json = JSONObject(line)
+                    val name = json.getString("pkg")
+                    if (name in asked) picture(json.getString("image"))?.let { onPicture(name, AppPicture(it, json.getBoolean("wide"))) }
+                }
+            }
+        }
+
+        internal fun picture(text: String): Bitmap? = runCatching {
+            val bytes = Base64.decode(text, Base64.DEFAULT)
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+            if (size.outWidth !in 1..1024 || size.outHeight !in 1..1024) null else BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+
+        private fun command(args: String) =
+            "v=\$(pm list packages --show-versioncode $APP | grep -m1 '$APP '); [ \"\${v##*:}\" -ge $FIRST_VERSION ] 2>/dev/null || exit 0; " +
+                "p=\$(pm path $APP | grep -m1 base.apk); CLASSPATH=\${p#package:} exec app_process / com.controltv.remote.tv.Reporter $args"
+
+        private fun lines(shell: AdbShellStream, onLine: (String) -> Unit) {
+            val pending = java.io.ByteArrayOutputStream()
+            while (true) {
+                val packet = shell.read()
+                if (packet is AdbShellPacket.Exit) return
+                if (packet !is AdbShellPacket.StdOut) continue
+                for (byte in packet.payload) {
+                    if (byte != '\n'.code.toByte()) { if (pending.size() < MAX_LINE) pending.write(byte.toInt()); continue }
+                    val line = pending.toString("UTF-8")
+                    pending.reset()
+                    if (line.startsWith("{")) runCatching { onLine(line) }
+                }
+            }
+        }
+    }
+}

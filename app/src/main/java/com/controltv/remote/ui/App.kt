@@ -32,7 +32,8 @@ fun ControlTvApp(vm: TvViewModel, onUnlock: () -> Unit, onFullscreen: (Boolean) 
     LaunchedEffect(Updater.notice) {
         Updater.notice?.let { vm.notice = it; Updater.notice = null }
     }
-    LaunchedEffect(fullscreen) { onFullscreen(fullscreen) }
+    LaunchedEffect(fullscreen, vm.floating) { onFullscreen(fullscreen && !vm.floating) }
+    LaunchedEffect(vm.scanned) { if (vm.scanned != null) { vm.leave(); addingTv = true } }
     LaunchedEffect(vm.current, vm.unlocked) { if (vm.current == null || !vm.unlocked) fullscreen = false }
     DisposableEffect(vm.current != null) {
         if (vm.current != null) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -57,14 +58,15 @@ fun ControlTvApp(vm: TvViewModel, onUnlock: () -> Unit, onFullscreen: (Boolean) 
                         when (target) {
                             Home -> HomeScreen(vm, this@SharedTransitionLayout, this, { addingTv = true }, onLockChange)
                             Setup -> {
-                                BackHandler(vm.tvs.isNotEmpty()) { addingTv = false }
-                                SetupScreen(vm, canClose = vm.tvs.isNotEmpty(), onClose = { addingTv = false })
+                                BackHandler(vm.tvs.isNotEmpty()) { addingTv = false; vm.scanned = null }
+                                SetupScreen(vm, this@SharedTransitionLayout, this, canClose = vm.tvs.isNotEmpty(), onClose = { addingTv = false; vm.scanned = null })
                             }
                             is com.controltv.remote.data.Tv -> {
                                 BackHandler { if (fullscreen) fullscreen = false else vm.leave() }
+                                val pace = remember { if (vm.justJoined) 110f else 320f }
                                 val frame = Modifier.sharedBounds(
                                     rememberSharedContentState("tv-${target.id}"), this,
-                                    boundsTransform = { _, _ -> spring(0.82f, 320f) },
+                                    boundsTransform = { _, _ -> spring(0.82f, pace) },
                                 )
                                 RemoteScreen(vm, target, frame, fullscreen) { fullscreen = it }
                             }
@@ -72,7 +74,7 @@ fun ControlTvApp(vm: TvViewModel, onUnlock: () -> Unit, onFullscreen: (Boolean) 
                     }
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(8.dp))
+            if (!vm.floating) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(8.dp))
         }
     }
 }

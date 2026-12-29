@@ -16,12 +16,15 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -51,6 +54,7 @@ import com.controltv.remote.link.PhoneLink
 import com.controltv.remote.ui.Ambient
 import com.controltv.remote.ui.Bouncy
 import com.controltv.remote.ui.ControlTvTheme
+import com.controltv.remote.ui.QrCode
 import com.controltv.remote.ui.Tone
 import com.controltv.remote.ui.roomLight
 import kotlinx.coroutines.Job
@@ -62,13 +66,6 @@ class TvActivity : ComponentActivity() {
     private var announcing: Job? = null
     private var id by mutableStateOf<String?>(null)
     private var announcement: Announcement? = null
-
-    private class Announcement : NsdManager.RegistrationListener {
-        override fun onServiceRegistered(info: NsdServiceInfo) = Unit
-        override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) = Unit
-        override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
-        override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) = Unit
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,20 +113,29 @@ private fun TvScreen(name: String, id: String?) {
     val settings by produceState(DebugSettings.read(context)) { while (true) { delay(1000); value = DebugSettings.read(context) } }
     Box(Modifier.fillMaxSize().background(Tone.Room).roomLight(Ambient.Idle, Ambient.Idle, 0f, 0.6f).padding(horizontal = 58.dp, vertical = 40.dp)) {
         AnimatedContent(request, transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(150)) }, label = "tv") { r ->
-            if (r != null) Approve(r) else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(56.dp)) {
+            if (r != null) Approve(r) else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(44.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(18.dp)) {
                     if (phones.isNotEmpty() && !settings.selfManaged) LastStep(settings) else {
                         Text(if (phones.isEmpty()) "Connect your phone" else "Ready for your phone", color = Tone.Text, style = MaterialTheme.typography.displaySmall)
                         if (phones.isNotEmpty()) Text("It works from anywhere now. To add another phone:", color = Tone.Muted, style = MaterialTheme.typography.bodyLarge)
-                        Step(1, "Open Control TV on your phone, on the same Wi-Fi as this TV.")
-                        Step(2, "Tap “$name” when it appears.")
-                        Step(3, "Check that both screens show the same number, then choose Allow here.")
+                        Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
+                            Box(Modifier.size(228.dp).clip(RoundedCornerShape(18.dp)).background(Tone.Surface)) {
+                                androidx.compose.animation.AnimatedVisibility(id != null, enter = fadeIn(tween(500)) + scaleIn(Bouncy, 0.9f)) {
+                                    QrCode(PhoneLink.codeFor(id.orEmpty()), "Code to scan with your phone", Modifier.fillMaxSize())
+                                }
+                            }
+                            Column(Modifier.weight(1f), Arrangement.spacedBy(16.dp)) {
+                                Step(1, "Open Control TV on your phone and scan this code.")
+                                Step(2, "Check that both screens show the same number.")
+                                Step(3, "Choose Allow here.")
+                            }
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     problem?.let { Text(it, color = Tone.Danger, style = MaterialTheme.typography.bodyMedium) }
-                    if (id != null) Text("TV ID  ${id.chunked(8).joinToString(" ")}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+                    if (id != null) Text("No camera? On the same Wi-Fi, tap “$name” on the phone. Or type this ID:\n${id.chunked(8).joinToString(" ")}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
                 }
-                Column(Modifier.width(330.dp).fillMaxHeight(), Arrangement.spacedBy(12.dp)) { Side(phones, settings) }
+                Column(Modifier.width(300.dp).fillMaxHeight(), Arrangement.spacedBy(12.dp)) { Side(phones, settings) }
             }
         }
     }
@@ -173,13 +179,17 @@ private fun ColumnScope.Side(phones: Map<String, String>, settings: DebugSetting
     }
     if (phones.isEmpty()) Text("You need this after choosing Allow.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
     if (phones.isNotEmpty()) Text("Phones that can control this TV", Modifier.padding(top = 14.dp), color = Tone.Text, style = MaterialTheme.typography.titleMedium)
-    phones.entries.take(4).forEach { (id, phone) ->
-        var sure by remember(id) { mutableStateOf(false) }
-        TvButton(if (sure) "Press again to remove" else phone, Modifier.fillMaxWidth(), if (sure) Tone.Danger else Tone.Text, trailing = if (sure) null else "Remove") {
-            if (sure) TvState.remove(context, id) else sure = true
+    val turn by TvState.turn.collectAsState()
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+        phones.forEach { (id, phone) ->
+            var sure by remember(id) { mutableStateOf(false) }
+            TvButton(
+                if (sure) "Press again to remove" else phone, Modifier.fillMaxWidth(), if (sure) Tone.Danger else Tone.Text,
+                trailing = if (sure) null else if (turn?.phone == id) "In use" else "Remove",
+            ) { if (sure) TvState.remove(context, id) else sure = true }
         }
+        if (phones.size > 1) Text("One phone at a time has the remote. Another can take over.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
     }
-    Spacer(Modifier.weight(1f))
     when (val u = Updater.state) {
         is Update.Ready -> TvButton("Install version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Lamp) { Updater.install(context) }
         is Update.Downloading -> Text("Getting version ${u.release.version}  ${(u.progress * 100).toInt()}%", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)

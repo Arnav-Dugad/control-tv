@@ -3,20 +3,35 @@
 An Android app that shows your Google TV's screen on your phone and controls it from anywhere,
 over a private encrypted link.
 
-<img src="screenshot.png" width="300" alt="The remote, showing the TV's Settings screen above a D-pad">
+<img src="screenshot.png" width="300" alt="The remote: the TV's picture above a direction pad, with what is playing below">
 
 **[Download the latest version](https://github.com/Arnav-Dugad/control-tv/releases/latest)**
 
 Needs Android 14 or newer on the phone. Built for a Sony BRAVIA running Google TV on Android 14.
 The same app goes on both the phone and the TV. No account and no VPN are needed.
 
+## What it does
+
+- **Live picture:** see the TV's screen and tap it. The last picture shows at once, and the live one fades in over it.
+  Quality is automatic: sharp on Wi-Fi, lighter on mobile data, and it adjusts when the network gets weak.
+- **Remote:** a direction pad with a volume ring, or a swipe pad, with vibrations you can tell apart without looking.
+- **Now playing:** title, artwork, play, pause and skip, for TV apps that share them.
+- **Speak to type:** say what you are looking for, and the words appear in the TV's search box.
+- **Floating screen:** leave the app and the TV's picture stays on top of your other apps.
+- **Several phones:** pair as many as you like. One at a time has the remote. The others see who has it, can take over,
+  and get it by themselves when it is free.
+- **Connection check:** says in plain words where the connection breaks and what to do.
+- Your TV's apps with their own artwork, a sleep timer, photos of the screen, and sound on the phone.
+
+Now playing, app artwork, the volume ring and taking turns need version 1.3 or newer on the TV too.
+
 ## Set up (once, next to the TV)
 
 1. **Phone:** download `ControlTV.apk` from the [latest release](https://github.com/Arnav-Dugad/control-tv/releases/latest) and install it.
 2. **TV:** install **Downloader** from the Play Store. In it, go to `github.com/Arnav-Dugad/control-tv/releases/latest`,
    choose `ControlTV.apk`, and allow the installation. Then open **Control TV** on the TV.
-3. **Phone:** open Control TV and tap your TV when it appears. Both must be on the same Wi-Fi for this.
-   If it does not appear, tap **Type the TV's ID instead** and enter the ID shown on the TV.
+3. **Phone:** open Control TV, tap **Set up**, and scan the code on the TV. Without a camera, tap your TV when it
+   appears (both must be on the same Wi-Fi), or type the ID shown on the TV.
 4. **TV:** check that both screens show the same number, then choose **Allow**.
 5. The TV itself also has to permit control, once. Its Control TV screen shows these steps and ticks them off:
    - Settings › System › About › press OK on **Android TV OS build** 7 times.
@@ -30,6 +45,14 @@ The same app goes on both the phone and the TV. No account and no VPN are needed
 
 From then on the TV looks after itself: after a restart it turns Wireless debugging back on and waits for your phone.
 That needs the TV to be on Wi-Fi, because Android does not offer Wireless debugging over a network cable.
+
+### Staying connected for years
+
+Android normally withdraws a phone's permission to debug after 7 days without use, and pauses apps nobody opens. Once
+your phone has connected, both are switched off on the TV for this app, so it still works after a long holiday. At home
+the phone can also find the TV over your Wi-Fi alone, when the internet is down. You need to be near the TV again only if
+the TV is reset, its Wi-Fi or router changes (Android then asks once whether to allow debugging on the new network), or
+you get a new phone or reinstall the app.
 
 To check the "anywhere" part, turn off Wi-Fi on the phone and connect over mobile data.
 A TV in deep standby may drop off the network. Test this at home before you rely on it.
@@ -70,9 +93,20 @@ addresses and how much is sent. The phone shows "relayed" when this happens.
 | A fake update | Its checksum must match the one GitHub lists, and Android only accepts updates signed with the same private key. |
 | A tampered helper on the TV | Its SHA-256 is checked before every start. |
 
-After the first connection, the phone gives the TV app two permissions: changing secure settings, used only to turn
-Wireless debugging back on, and installing its own updates. The TV app also keeps the TV's processor from sleeping fully
+After the first connection, the phone gives the TV app two permissions: changing secure settings, used only to keep
+Wireless debugging available, and installing its own updates. It also turns off the 7-day expiry of debugging
+permissions, for every device the TV has approved, and exempts the TV app from battery limits and from being paused.
+Approved phones therefore stay approved until you remove them. The TV app also keeps the TV's processor from sleeping fully
 while the screen is off, so that your phone can wake it.
+
+While your phone is connected, it runs a small helper from the TV app as the TV's debugging user. The helper tells your
+phone what is playing, how loud the TV is and what its apps look like, and ends with the connection.
+
+On the phone, the camera is used only to scan the TV's code, and the microphone only while **Speak to type** is open.
+Your phone's own speech service, usually Google's, turns the speech into text, and may send it to its servers.
+The TV announces itself on your home network, so that paired phones can find it there.
+The phone keeps the last picture of each TV and its recent network addresses in the app's private storage, to reconnect
+faster. It starts looking for your TV when you open the app.
 
 To cut off a lost phone, open Control TV on the TV and press **Remove** next to it. For good measure, choose
 Developer options › **Revoke USB debugging authorisations**.
@@ -81,7 +115,9 @@ Developer options › **Revoke USB debugging authorisations**.
 
 - Netflix, Prime Video and similar apps block copying, so their video is black on the phone. The TV plays
   normally and the remote still works. HDMI inputs and live TV channels may also be black.
+- Taking turns works through the TV app only. Phones that use Tailscale or a home address are not part of it.
 - It cannot turn on a TV that has gone fully offline.
+- Now playing shows only what a TV app shares with Android. Some share nothing.
 - The public relays are free and come without any guarantee. If they are down, only direct connections work.
 
 ## Build
@@ -96,7 +132,7 @@ Without a release key, the build is signed with your debug key. To use your own,
 To publish an update, raise `versionCode` and `versionName` in `app/build.gradle.kts`, build, then:
 
     cp app/build/outputs/apk/release/app-release.apk ControlTV.apk
-    gh release create v1.3 ControlTV.apk --title "Control TV 1.3" --notes "What changed"
+    gh release create v1.4 ControlTV.apk --title "Control TV 1.4" --notes "What changed"
 
 The tag must be `v` followed by the `versionName`.
 
@@ -104,6 +140,7 @@ The tag must be `v` followed by the `versionName`.
 
 [scrcpy](https://github.com/Genymobile/scrcpy) server 5.2 (Apache 2.0, unmodified),
 [Kadb](https://github.com/flyfishxu/Kadb) 2.2.0 (Apache 2.0),
-[iroh](https://github.com/n0-computer/iroh) 2.0.0 (Apache 2.0 or MIT), Hanken Grotesk (OFL 1.1).
+[iroh](https://github.com/n0-computer/iroh) 2.0.0 (Apache 2.0 or MIT),
+[ZXing](https://github.com/zxing/zxing) core 3.6.0 (Apache 2.0), AndroidX including CameraX (Apache 2.0), Hanken Grotesk (OFL 1.1).
 
 Made by Arnav.

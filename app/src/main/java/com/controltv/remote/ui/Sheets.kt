@@ -7,14 +7,17 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -63,9 +66,9 @@ fun AppsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Apps", onClose) {
         },
         color = Tone.Muted, style = MaterialTheme.typography.bodySmall,
     )
-    LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(shown, key = { it.packageName }) { app ->
-            AppTile(app, Modifier.animateItem(), app.packageName in pinned, { vm.togglePin(app) }) { vm.launchApp(app); onClose() }
+            AppTile(app, vm.pictures[app.packageName], Modifier.animateItem(), app.packageName in pinned, { vm.togglePin(app) }) { vm.launchApp(app); onClose() }
         }
     }
 }
@@ -88,16 +91,18 @@ fun TimerSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Sleep timer", onCl
 }
 
 @Composable
-fun OptionsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Picture and sound", onClose) {
-    val picture: Quality? = vm.quality.takeIf { vm.mirror }
+fun OptionsSheet(vm: TvViewModel, onCheck: () -> Unit, onClose: () -> Unit) = Sheet("Picture and sound", onClose) {
+    val haptics = rememberHaptics()
+    val picture = if (!vm.mirror) "off" else vm.chosenQuality?.name ?: "auto"
     Text("Picture", style = MaterialTheme.typography.titleMedium)
-    Segments(listOf<Pair<Quality?, String>>(null to "Off", Quality.SAVER to "Saver", Quality.BALANCED to "Balanced", Quality.HIGH to "High"), picture) {
-        if (it == null) vm.changeMirror(false) else vm.changePicture(it)
+    Segments(listOf("auto" to "Auto") + Quality.entries.map { it.name to it.label } + ("off" to "Off"), picture) { choice ->
+        if (choice == "off") vm.changeMirror(false) else vm.changePicture(Quality.entries.firstOrNull { it.name == choice })
     }
     Text(
         when (picture) {
-            null -> "Remote only. Uses almost no data."
-            else -> "Up to ${"%.1f".format(picture.bitRate * 3600.0 / 8e9)} GB per hour. Some streaming apps block copying, so their video shows black here."
+            "off" -> "Remote only. Uses almost no data."
+            "auto" -> "Sharp on Wi-Fi, lighter on mobile data, and it adjusts when the network gets weak. Now: ${vm.level.label.lowercase()}, up to ${perHour(vm.level)}."
+            else -> "Up to ${perHour(vm.level)}. Some streaming apps block copying, so their video shows black here."
         },
         Modifier.animateContentSize(), color = Tone.Muted, style = MaterialTheme.typography.bodySmall,
     )
@@ -107,12 +112,26 @@ fun OptionsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Picture and soun
         if (vm.sound == Sound.OFF) "Your phone's volume buttons control the TV." else "Your phone's volume buttons control this phone.",
         color = Tone.Muted, style = MaterialTheme.typography.bodySmall,
     )
+    Toggle("Keep a small screen on top", "When you leave the app, the TV's picture floats over your other apps.", vm.floatWhenLeaving) { haptics.tick(); vm.changeFloating(it) }
+    QuietButton("Check the connection", Modifier.fillMaxWidth(), onClick = onCheck)
     if (vm.current?.let { it.link == null && it.port != 5555 } == true) {
         Text("Connection", style = MaterialTheme.typography.titleMedium)
         Text("Wireless debugging picks a new port each time. Port 5555 stays the same until the TV restarts.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
         QuietButton("Switch to port 5555", Modifier.fillMaxWidth()) { vm.useFixedPort(); onClose() }
     }
 }
+
+private fun perHour(quality: Quality) = "%.1f GB per hour".format(quality.bitRate * 3600.0 / 8e9)
+
+@Composable
+private fun Toggle(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) =
+    Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(detail, color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(on, null, colors = SwitchDefaults.colors(uncheckedThumbColor = Tone.Text, uncheckedTrackColor = Tone.Raised, uncheckedBorderColor = Tone.Muted))
+    }
 
 @Composable
 fun EditSheet(vm: TvViewModel, tv: Tv, onPair: () -> Unit, onClose: () -> Unit) = Sheet("Edit TV", onClose) {
@@ -193,16 +212,7 @@ fun PairSheet(vm: TvViewModel, tv: Tv, onClose: () -> Unit) = Sheet("Pair with a
 @Composable
 fun SecuritySheet(vm: TvViewModel, onLockChange: (Boolean) -> Unit, onClose: () -> Unit) = Sheet("Security", onClose) {
     var erasing by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("App lock", style = MaterialTheme.typography.titleMedium)
-            Text("Ask for your fingerprint or PIN each time you open the app.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(
-            vm.appLock, onLockChange,
-            colors = SwitchDefaults.colors(uncheckedThumbColor = Tone.Text, uncheckedTrackColor = Tone.Raised, uncheckedBorderColor = Tone.Muted),
-        )
-    }
+    Toggle("App lock", "Ask for your fingerprint or PIN each time you open the app.", vm.appLock, onLockChange)
     QuietButton(if (erasing) "Tap again to erase" else "Erase this phone's TV key", Modifier.fillMaxWidth(), Tone.Danger) {
         if (erasing) { vm.resetIdentity(); onClose() } else erasing = true
     }

@@ -19,8 +19,8 @@ android {
         applicationId = "com.controltv.remote"
         minSdk = 34 // Android 14
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.2.4"
+        versionCode = 9
+        versionName = "1.3"
         // Phones and TVs use ARM. Build with -Pemulator to add the processors emulators use.
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a") + if (providers.gradleProperty("emulator").isPresent) listOf("x86", "x86_64") else emptyList()
         buildConfigField("String", "UPDATE_REPO", "\"Arnav-Dugad/control-tv\"")
@@ -63,5 +63,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.flyfishxu:kadb:2.2.0")
     implementation("computer.iroh:iroh-android:2.0.0")
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-compose:1.7.0")
+    implementation("com.google.zxing:core:3.6.0")
     testImplementation("junit:junit:4.13.2")
 }
