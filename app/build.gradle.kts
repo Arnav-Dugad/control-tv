@@ -19,8 +19,8 @@ android {
         applicationId = "com.controltv.remote"
         minSdk = 34 // Android 14
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.3"
+        versionCode = 10
+        versionName = "2.0"
         // Phones and TVs use ARM. Build with -Pemulator to add the processors emulators use.
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a") + if (providers.gradleProperty("emulator").isPresent) listOf("x86", "x86_64") else emptyList()
         buildConfigField("String", "UPDATE_REPO", "\"Arnav-Dugad/control-tv\"")

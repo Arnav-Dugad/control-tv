@@ -100,7 +100,7 @@ fun SetupScreen(vm: TvViewModel, shared: SharedTransitionScope, screen: Animated
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 repeat(3) { i ->
                     val width by animateDpAsState(if (i == pager.currentPage) 26.dp else 8.dp, spring(0.7f, 400f), label = "dot")
-                    val color by animateColorAsState(if (i <= pager.currentPage) Tone.Lamp else Tone.Rim, label = "dot color")
+                    val color by animateColorAsState(if (i <= pager.currentPage) Tone.Light else Tone.Rim, label = "dot color")
                     Box(Modifier.size(width, 8.dp).clip(CircleShape).background(color))
                 }
             }
@@ -114,21 +114,21 @@ fun SetupScreen(vm: TvViewModel, shared: SharedTransitionScope, screen: Animated
                     val frame = with(shared) { Modifier.sharedBounds(rememberSharedContentState("tv-${tv.id}"), screen, boundsTransform = { _, _ -> spring(0.82f, 110f) }) }
                     Box(
                         Modifier.offset(at.left.toDp(), at.top.toDp()).size(at.width.toDp(), at.height.toDp()).then(frame).clip(RoundedCornerShape(10.dp))
-                            .graphicsLayer { alpha = (charge.value * 2f - 1f).coerceIn(0f, 1f) }.background(Tone.Lamp),
+                            .graphicsLayer { alpha = (charge.value * 2f - 1f).coerceIn(0f, 1f) }.background(Tone.Light),
                     )
                 }
             }
         }
         if (joined != null) Column(Modifier.weight(1f).widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
             Entrance(0) { Text("Connected", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.displaySmall) }
-            Entrance(2) { Text(joined!!.name, color = Tone.Lamp, style = MaterialTheme.typography.titleLarge) }
+            Entrance(2) { Text(joined!!.name, color = Tone.Light, style = MaterialTheme.typography.titleLarge) }
         }
         else HorizontalPager(pager, Modifier.weight(1f)) { page ->
             Column(Modifier.fillMaxSize().widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = 26.dp), Arrangement.spacedBy(14.dp)) {
                 when (page) {
                     0 -> {
                         Page("Your TV, wherever you are", "See its screen and control it from your phone, over a link only your own devices can use.")
-                        Text(stringResource(R.string.made_by), color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(R.string.made_by), color = Tone.Light, style = MaterialTheme.typography.labelLarge)
                     }
                     1 -> {
                         Page("Put Control TV on the TV", "It is the same app. On the TV it only waits for the phones you allow.")
@@ -194,7 +194,7 @@ private fun FindTv(vm: TvViewModel, active: Boolean, onScan: () -> Unit, onAddre
     if (chosen != null) {
         Page(if (code == null) "Asking ${chosen.name}…" else "Same number on the TV?", if (code == null) "This takes a few seconds." else "If it matches, choose Allow on the TV.")
         AnimatedVisibility(code != null) {
-            Text(code.orEmpty(), color = Tone.Lamp, style = MaterialTheme.typography.displaySmall.copy(fontSize = 60.sp, lineHeight = 68.sp))
+            Text(code.orEmpty(), color = Tone.Light, style = MaterialTheme.typography.displaySmall.copy(fontSize = 60.sp, lineHeight = 68.sp))
         }
         if (code == null) LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = Tone.Raised)
         return
@@ -208,7 +208,7 @@ private fun FindTv(vm: TvViewModel, active: Boolean, onScan: () -> Unit, onAddre
             Modifier.fillMaxWidth().pressable(shape = RoundedCornerShape(22.dp), fill = Tone.Surface) { pair(tv) }.padding(20.dp),
             Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
         ) {
-            Icon(painterResource(R.drawable.ic_tv), null, tint = Tone.Lamp)
+            Icon(painterResource(R.drawable.ic_tv), null, tint = Tone.Light)
             Text(tv.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Icon(painterResource(R.drawable.ic_right), null, tint = Tone.Muted)
         }
@@ -264,7 +264,7 @@ private fun Page(title: String, body: String) {
 
 @Composable
 private fun Step(number: Int, text: String) = Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(32.dp).clip(CircleShape).background(Tone.Raised), Alignment.Center) { Text("$number", color = Tone.Lamp, style = MaterialTheme.typography.labelLarge) }
+    Box(Modifier.size(32.dp).clip(CircleShape).background(Tone.Raised), Alignment.Center) { Text("$number", color = Tone.Light, style = MaterialTheme.typography.labelLarge) }
     Text(text, style = MaterialTheme.typography.bodyLarge)
 }
 
@@ -306,7 +306,7 @@ private fun Illustration(progressOf: () -> Float, chargeOf: () -> Float, modifie
         val glowAt = Offset(tvAt.x + tv.width / 2, tvAt.y + tv.height / 2)
         val glow = 0.10f + 0.45f * lit
         val reach = 210 * u * (1f + 0.5f * (charge - 0.6f).coerceAtLeast(0f))
-        drawCircle(Brush.radialGradient(listOf(Tone.Lamp.copy(alpha = glow.coerceIn(0f, 1f)), Color.Transparent), glowAt, reach), reach, glowAt)
+        drawCircle(Brush.radialGradient(listOf(Tone.Light.copy(alpha = glow.coerceIn(0f, 1f)), Color.Transparent), glowAt, reach), reach, glowAt)
 
         val from = Offset(tvAt.x + tv.width / 2, tvAt.y + tv.height + 12 * u)
         val to = Offset(phoneAt.x, phoneAt.y + phone.height * 0.62f)
@@ -315,26 +315,26 @@ private fun Illustration(progressOf: () -> Float, chargeOf: () -> Float, modifie
         measure.setPath(path, false)
         drawPath(path, Tone.Rim, style = Stroke(7 * u, cap = StrokeCap.Round))
         drawn.reset(); measure.getSegment(0f, measure.length * tunnel, drawn, true)
-        drawPath(drawn, Tone.Lamp, style = Stroke(7 * u, cap = StrokeCap.Round))
+        drawPath(drawn, Tone.Light, style = Stroke(7 * u, cap = StrokeCap.Round))
         if (charge > 0f) {
             // From the phone at the far end toward the TV, a bright head with a glow around it.
             val head = measure.length * (1f - (charge * 1.7f).coerceAtMost(1f))
             drawn.reset(); measure.getSegment(head, measure.length, drawn, true)
-            drawPath(drawn, Tone.Lamp.copy(alpha = 0.28f), style = Stroke(20 * u, cap = StrokeCap.Round))
-            drawPath(drawn, Color(0xFFFFE3C2), style = Stroke(7 * u, cap = StrokeCap.Round))
+            drawPath(drawn, Tone.Light.copy(alpha = 0.28f), style = Stroke(20 * u, cap = StrokeCap.Round))
+            drawPath(drawn, Tone.LightHigh, style = Stroke(7 * u, cap = StrokeCap.Round))
         }
         else if (tunnel > 0.99f) repeat(3) {
-            drawCircle(Tone.OnLamp, 2 * u, measure.getPosition(measure.length * ((flow + it / 3f) % 1f)))
+            drawCircle(Tone.OnLight, 2 * u, measure.getPosition(measure.length * ((flow + it / 3f) % 1f)))
         }
 
         drawRoundRect(Tone.Rim, tvAt, tv, CornerRadius(14 * u))
-        drawRoundRect(lerp(Tone.Surface, Tone.Lamp, 0.85f * lit), tvAt + Offset(5 * u, 5 * u), Size(tv.width - 10 * u, tv.height - 10 * u), CornerRadius(10 * u))
+        drawRoundRect(lerp(Tone.Surface, Tone.Light, 0.85f * lit), tvAt + Offset(5 * u, 5 * u), Size(tv.width - 10 * u, tv.height - 10 * u), CornerRadius(10 * u))
         drawRoundRect(Tone.Rim, Offset(from.x - 26 * u, tvAt.y + tv.height + 6 * u), Size(52 * u, 6 * u), CornerRadius(3 * u))
         drawRoundRect(Tone.Text, phoneAt, phone, CornerRadius(13 * u))
         drawRoundRect(Tone.Room, phoneAt + Offset(4 * u, 4 * u), Size(phone.width - 8 * u, phone.height - 8 * u), CornerRadius(10 * u))
         val ring = Offset(phoneAt.x + phone.width / 2, phoneAt.y + phone.height * 0.62f)
         drawCircle(Tone.Raised, 17 * u, ring)
-        drawCircle(lerp(Tone.Rim, Tone.Lamp, lit), 6.5f * u, ring)
-        drawRoundRect(lerp(Tone.Raised, Tone.Lamp, 0.8f * lit), phoneAt + Offset(9 * u, 14 * u), Size(phone.width - 18 * u, 22 * u), CornerRadius(5 * u))
+        drawCircle(lerp(Tone.Rim, Tone.Light, lit), 6.5f * u, ring)
+        drawRoundRect(lerp(Tone.Raised, Tone.Light, 0.8f * lit), phoneAt + Offset(9 * u, 14 * u), Size(phone.width - 18 * u, 22 * u), CornerRadius(5 * u))
     }
 }

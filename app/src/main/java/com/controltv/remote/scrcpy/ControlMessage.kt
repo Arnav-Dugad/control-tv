@@ -1,6 +1,7 @@
 package com.controltv.remote.scrcpy
 
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Client-to-TV messages, in the wire format of scrcpy server 5.2 (ControlMessageReader). */
 class ControlMessage private constructor(val bytes: ByteArray, val isMove: Boolean = false) {
@@ -46,6 +47,37 @@ class ControlMessage private constructor(val bytes: ByteArray, val isMove: Boole
         }
 
         fun resetVideo() = build(1) { put(17) }
+
+        /** Plugs a mouse into the TV, as far as the TV can tell, so that it shows its own pointer. */
+        fun plugMouse(): ControlMessage {
+            val name = "Control TV pointer".toByteArray()
+            return build(10 + name.size + MOUSE.size) {
+                put(12); putShort(MOUSE_ID); putShort(0); putShort(0)
+                put(name.size.toByte()); put(name); putShort(MOUSE.size.toShort()); put(MOUSE)
+            }
+        }
+
+        /** One report from that mouse. [wheel] is in notches, up being positive. */
+        fun mouse(dx: Int, dy: Int, pressed: Boolean, wheel: Int = 0) = build(11) {
+            put(13); putShort(MOUSE_ID); putShort(6)
+            order(ByteOrder.LITTLE_ENDIAN)
+            put(if (pressed) 1 else 0); putShort(dx.coerceIn(-32767, 32767).toShort()); putShort(dy.coerceIn(-32767, 32767).toShort())
+            put(wheel.coerceIn(-127, 127).toByte())
+        }
+
+        fun unplugMouse() = build(3) { put(14); putShort(MOUSE_ID) }
+
+        private const val MOUSE_ID: Short = 2
+
+        /** What the mouse says about itself (USB HID): one button, two 16-bit movements and a wheel. */
+        private val MOUSE = intArrayOf(
+            0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, // a mouse, with a pointer:
+            0x05, 0x09, 0x19, 0x01, 0x29, 0x01, 0x15, 0x00, 0x25, 0x01, 0x95, 0x01, 0x75, 0x01, 0x81, 0x02, // one button, one bit
+            0x95, 0x01, 0x75, 0x07, 0x81, 0x03, // seven unused bits
+            0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, // x and y
+            0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, // wheel
+            0xC0, 0xC0,
+        ).map { it.toByte() }.toByteArray()
 
         private const val POINTER_FINGER = -2L
 

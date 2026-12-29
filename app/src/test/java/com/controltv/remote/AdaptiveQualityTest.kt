@@ -62,10 +62,29 @@ class AdaptiveQualityTest {
     @Test fun sharpensAStillPicture() {
         val a = AdaptiveQuality(SAVER, HIGH)
         a.play(1) { 10 }
-        val changes = (1..6).mapNotNull { now += 4000; a.onQuiet(now) }
+        val changes = (1..6).mapNotNull { now += 4000; a.onQuiet(now, 40) }
         assertEquals(BALANCED, changes.first())
         a.onChanged(BALANCED)
-        assertNull(AdaptiveQuality(HIGH, HIGH).onQuiet(now + 60_000))
+        assertNull(AdaptiveQuality(HIGH, HIGH).onQuiet(now + 60_000, 40))
+    }
+
+    @Test fun aBlockedNetworkIsNotAStillPicture() {
+        val a = AdaptiveQuality(SAVER, HIGH)
+        a.play(1) { 10 }
+        now += 4000; assertNull(a.onQuiet(now, 180))
+        repeat(10) { now += 4000; assertNull(a.onQuiet(now, 900)) }
+        val changes = (1..6).mapNotNull { now += 4000; a.onQuiet(now, 200) }
+        assertEquals(BALANCED, changes.first())
+    }
+
+    @Test fun startsLightAndWaitsLongerAfterGettingStuck() {
+        val first = AdaptiveQuality(SAVER, HIGH).play(60) { 20 }.second
+        val a = AdaptiveQuality(HIGH, HIGH)
+        a.play(5) { 20 }
+        assertEquals(SAVER, a.onStuck())
+        val (up, second) = a.play(120) { 20 }
+        assertEquals(BALANCED, up)
+        assertTrue("$first then $second", second > first * 1.7)
     }
 
     @Test fun onlyOurOwnCodesAreRead() {

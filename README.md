@@ -3,7 +3,7 @@
 An Android app that shows your Google TV's screen on your phone and controls it from anywhere,
 over a private encrypted link.
 
-<img src="screenshot.png" width="300" alt="The remote: the TV's picture above a direction pad, with what is playing below">
+<img src="screenshot.png" width="300" alt="The remote: the TV's picture above a glass direction pad and buttons, with what is playing below">
 
 **[Download the latest version](https://github.com/Arnav-Dugad/control-tv/releases/latest)**
 
@@ -12,10 +12,16 @@ The same app goes on both the phone and the TV. No account and no VPN are needed
 
 ## What it does
 
-- **Live picture:** see the TV's screen and tap it. The last picture shows at once, and the live one fades in over it.
+- **Live picture:** see the TV's screen and tap it, or pinch to look closer. The last picture shows at once, and the
+  live one fades in over it.
   Quality is automatic: sharp on Wi-Fi, lighter on mobile data, and it adjusts when the network gets weak.
-- **Remote:** a direction pad with a volume ring, or a swipe pad, with vibrations you can tell apart without looking.
-- **Now playing:** title, artwork, play, pause and skip, for TV apps that share them.
+- **Remote:** a direction pad with a volume ring, a swipe pad, or a touchpad that moves a real mouse pointer on the TV.
+  Vibrations tell the buttons apart without looking.
+- **Your own layout:** drag buttons to where you want them, or move everything within reach of one thumb.
+- **Now playing:** title, artwork, play, pause and skip, and a bar to drag to another moment, for TV apps that share
+  them. Tap it for a full page. Where a protected film is black on the phone, the artwork and controls take its place.
+- **Inputs:** switch to HDMI or live TV by name.
+- **TV care:** see how full the TV is, clear temporary files, close an app that hangs, remove apps, restart the TV.
 - **Speak to type:** say what you are looking for, and the words appear in the TV's search box.
 - **Floating screen:** leave the app and the TV's picture stays on top of your other apps.
 - **Several phones:** pair as many as you like. One at a time has the remote. The others see who has it, can take over,
@@ -23,7 +29,8 @@ The same app goes on both the phone and the TV. No account and no VPN are needed
 - **Connection check:** says in plain words where the connection breaks and what to do.
 - Your TV's apps with their own artwork, a sleep timer, photos of the screen, and sound on the phone.
 
-Now playing, app artwork, the volume ring and taking turns need version 1.3 or newer on the TV too.
+Now playing, app artwork, the volume ring and taking turns need version 1.3 or newer on the TV too. Dragging the
+playback bar and input names need 2.0.
 
 ## Set up (once, next to the TV)
 
@@ -100,7 +107,11 @@ Approved phones therefore stay approved until you remove them. The TV app also k
 while the screen is off, so that your phone can wake it.
 
 While your phone is connected, it runs a small helper from the TV app as the TV's debugging user. The helper tells your
-phone what is playing, how loud the TV is and what its apps look like, and ends with the connection.
+phone what is playing, how loud the TV is, whether its screen is on, which app is open, what its inputs are called and
+what its apps look like. It can also jump to another moment in what is playing. It ends with the connection.
+
+The pointer is a virtual mouse that exists on the TV only while the touchpad is in use. **TV care** runs Android's own
+commands on the TV, and asks once more before it removes an app or restarts the TV.
 
 On the phone, the camera is used only to scan the TV's code, and the microphone only while **Speak to type** is open.
 Your phone's own speech service, usually Google's, turns the speech into text, and may send it to its servers.
@@ -115,8 +126,9 @@ Developer options › **Revoke USB debugging authorisations**.
 
 - Netflix, Prime Video and similar apps block copying, so their video is black on the phone. The TV plays
   normally and the remote still works. HDMI inputs and live TV channels may also be black.
+- Some TV apps, and Android TV's own Settings, ignore a mouse. Use the direction pad there.
 - Taking turns works through the TV app only. Phones that use Tailscale or a home address are not part of it.
-- It cannot turn on a TV that has gone fully offline.
+- It cannot turn on a TV that has gone fully offline. After a restart, the TV comes back by itself only if it is on Wi-Fi.
 - Now playing shows only what a TV app shares with Android. Some share nothing.
 - The public relays are free and come without any guarantee. If they are down, only direct connections work.
 
@@ -132,7 +144,7 @@ Without a release key, the build is signed with your debug key. To use your own,
 To publish an update, raise `versionCode` and `versionName` in `app/build.gradle.kts`, build, then:
 
     cp app/build/outputs/apk/release/app-release.apk ControlTV.apk
-    gh release create v1.4 ControlTV.apk --title "Control TV 1.4" --notes "What changed"
+    gh release create v2.1 ControlTV.apk --title "Control TV 2.1" --notes "What changed"
 
 The tag must be `v` followed by the `versionName`.
 
@@ -141,6 +153,6 @@ The tag must be `v` followed by the `versionName`.
 [scrcpy](https://github.com/Genymobile/scrcpy) server 5.2 (Apache 2.0, unmodified),
 [Kadb](https://github.com/flyfishxu/Kadb) 2.2.0 (Apache 2.0),
 [iroh](https://github.com/n0-computer/iroh) 2.0.0 (Apache 2.0 or MIT),
-[ZXing](https://github.com/zxing/zxing) core 3.6.0 (Apache 2.0), AndroidX including CameraX (Apache 2.0), Hanken Grotesk (OFL 1.1).
+[ZXing](https://github.com/zxing/zxing) core 3.6.0 (Apache 2.0), AndroidX including CameraX (Apache 2.0), [Mona Sans](https://github.com/github/mona-sans) (OFL 1.1).
 
 Made by Arnav.

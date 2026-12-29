@@ -1,5 +1,46 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
-    <path android:fillColor="#FF0B0C0E" android:pathData="M0,0h320v180h-320z" />
-    <path android:strokeColor="#FFF2F0EC" android:strokeWidth="10" android:pathData="M160,45a45,45 0,1 1,-0.01 0z" />
-    <path android:fillColor="#FFFFB46B" android:pathData="M160,72a18,18 0,1 1,-0.01 0z" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#FF051013" android:pathData="M0,0h320v180h-320z" />
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="68.68" android:centerY="20" android:gradientRadius="240">
+                <item android:offset="0" android:color="#FF2A6C70" />
+                <item android:offset="0.45" android:color="#CC123A42" />
+                <item android:offset="1" android:color="#00051013" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M38.68,90a30,30 0,1 1,60 0a30,30 0,1 1,-60 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="68.68" android:startY="60" android:endX="68.68" android:endY="120">
+                <item android:offset="0" android:color="#40FFFFFF" />
+                <item android:offset="1" android:color="#14FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeWidth="1.50" android:pathData="M39.43,90a29.25,29.25 0,1 1,58.5 0a29.25,29.25 0,1 1,-58.5 0z">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear" android:startX="68.68" android:startY="60" android:endX="68.68" android:endY="120">
+                <item android:offset="0" android:color="#B3E2FFF8" />
+                <item android:offset="1" android:color="#1FE2FFF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M40.48,90a28.2,28.2 0,1 1,56.4 0a28.2,28.2 0,1 1,-56.4 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="68.68" android:centerY="90" android:gradientRadius="28.2">
+                <item android:offset="0" android:color="#80A6F0E1" />
+                <item android:offset="0.47" android:color="#66A6F0E1" />
+                <item android:offset="1" android:color="#00A6F0E1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M55.48,90a13.2,13.2 0,1 1,26.4 0a13.2,13.2 0,1 1,-26.4 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="68.68" android:startY="76.8" android:endX="68.68" android:endY="103.2">
+                <item android:offset="0" android:color="#FFE2FFF8" />
+                <item android:offset="1" android:color="#FFA6F0E1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFF0F7F6" android:pathData="M128.86 101.58Q125.96 101.58 123.67 100.77Q121.37 99.95 119.75 98.42Q118.13 96.89 117.28 94.75Q116.44 92.62 116.44 90Q116.44 87.36 117.28 85.24Q118.13 83.11 119.75 81.59Q121.37 80.06 123.67 79.25Q125.96 78.43 128.86 78.43Q132.1 78.43 134.56 79.42Q137.02 80.42 138.52 82.2Q140.03 83.98 140.37 86.39H135.83Q135.52 85.08 134.55 84.1Q133.58 83.13 132.13 82.6Q130.67 82.06 128.86 82.06Q126.46 82.06 124.69 82.99Q122.92 83.91 121.97 85.67Q121.01 87.44 121.01 90Q121.01 91.92 121.56 93.39Q122.12 94.86 123.14 95.87Q124.16 96.89 125.61 97.41Q127.06 97.93 128.86 97.93Q130.69 97.93 132.16 97.39Q133.64 96.85 134.61 95.86Q135.58 94.87 135.86 93.55H140.37Q140.07 95.98 138.51 97.79Q136.94 99.6 134.45 100.59Q131.97 101.58 128.86 101.58ZM150.33 101.61Q148.18 101.61 146.42 101.03Q144.66 100.45 143.39 99.34Q142.12 98.23 141.44 96.64Q140.75 95.06 140.75 93.07Q140.75 90.41 141.95 88.5Q143.14 86.58 145.29 85.55Q147.44 84.51 150.33 84.51Q152.49 84.51 154.25 85.09Q156 85.67 157.27 86.78Q158.54 87.89 159.22 89.48Q159.91 91.06 159.91 93.07Q159.91 95.68 158.72 97.61Q157.54 99.53 155.39 100.57Q153.25 101.61 150.33 101.61ZM150.33 98.21Q151.97 98.21 153.14 97.59Q154.31 96.96 154.93 95.8Q155.56 94.64 155.56 93.07Q155.56 91.87 155.21 90.91Q154.85 89.95 154.18 89.28Q153.5 88.61 152.53 88.25Q151.56 87.89 150.33 87.89Q148.71 87.89 147.54 88.51Q146.37 89.14 145.74 90.3Q145.11 91.46 145.11 93.07Q145.11 94.25 145.47 95.2Q145.83 96.15 146.5 96.82Q147.17 97.49 148.14 97.85Q149.11 98.21 150.33 98.21ZM161.43 101.3V84.79H165.63L165.77 87.92H166.01Q166.84 86.28 168.57 85.39Q170.29 84.51 172.26 84.51Q173.83 84.51 175.11 84.91Q176.39 85.31 177.32 86.2Q178.25 87.08 178.77 88.55Q179.29 90.01 179.29 92.14V101.3H174.94V92.92Q174.94 91.24 174.52 90.12Q174.1 89 173.18 88.43Q172.27 87.86 170.79 87.86Q169.27 87.86 168.15 88.52Q167.02 89.18 166.4 90.33Q165.77 91.48 165.77 92.99V101.3ZM187.33 101.3Q185.28 101.3 184.26 100.27Q183.24 99.24 183.24 97.2V88.12H180.04V84.79H183.24V80.37L187.51 79.58V84.79H191.64V88.12H187.52V96.05Q187.52 96.9 187.91 97.25Q188.3 97.6 189.08 97.6H191.64V101.3ZM193.27 101.3V84.79H197.2L197.37 87.56H197.54Q198.07 86.15 199.29 85.36Q200.51 84.56 202.17 84.56Q202.59 84.56 202.94 84.59Q203.29 84.61 203.55 84.66V88.61Q203.24 88.53 202.85 88.49Q202.47 88.46 202.08 88.46Q200.75 88.46 199.76 88.93Q198.78 89.4 198.22 90.37Q197.67 91.33 197.6 92.83V101.3ZM213.3 101.61Q211.15 101.61 209.39 101.03Q207.63 100.45 206.36 99.34Q205.09 98.23 204.41 96.64Q203.72 95.06 203.72 93.07Q203.72 90.41 204.92 88.5Q206.11 86.58 208.26 85.55Q210.41 84.51 213.3 84.51Q215.46 84.51 217.22 85.09Q218.98 85.67 220.24 86.78Q221.51 87.89 222.19 89.48Q222.88 91.06 222.88 93.07Q222.88 95.68 221.69 97.61Q220.51 99.53 218.36 100.57Q216.22 101.61 213.3 101.61ZM213.3 98.21Q214.94 98.21 216.11 97.59Q217.28 96.96 217.91 95.8Q218.53 94.64 218.53 93.07Q218.53 91.87 218.18 90.91Q217.82 89.95 217.15 89.28Q216.47 88.61 215.5 88.25Q214.53 87.89 213.3 87.89Q211.68 87.89 210.51 88.51Q209.34 89.14 208.71 90.3Q208.08 91.46 208.08 93.07Q208.08 94.25 208.44 95.2Q208.8 96.15 209.47 96.82Q210.14 97.49 211.11 97.85Q212.08 98.21 213.3 98.21ZM224.4 101.3V78.7H228.74V101.3ZM243.52 101.3V81.95H248.01V101.3ZM235.82 82.37V78.7H255.8V82.37ZM265.36 101.3 255.43 78.7H260.4L267.18 94.98L268.19 97.67H268.4L269.39 94.99L276.19 78.7H281.16L271.22 101.3Z" />
 </vector>

@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -27,6 +28,7 @@ import com.controltv.remote.TvViewModel
 import com.controltv.remote.data.Quality
 import com.controltv.remote.data.Sound
 import com.controltv.remote.data.Tv
+import com.controltv.remote.scrcpy.TvApp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Date
@@ -50,7 +52,7 @@ fun TypeSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Type on the TV", on
 }
 
 @Composable
-fun AppsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Apps", onClose) {
+fun AppsSheet(vm: TvViewModel, onOpen: (TvApp, Rect) -> Unit, onClose: () -> Unit) = Sheet("Apps", onClose) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.loadApps() }
     Field(query, { query = it }, "Search apps")
@@ -68,7 +70,7 @@ fun AppsSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Apps", onClose) {
     )
     LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.fillMaxWidth().heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(shown, key = { it.packageName }) { app ->
-            AppTile(app, vm.pictures[app.packageName], Modifier.animateItem(), app.packageName in pinned, { vm.togglePin(app) }) { vm.launchApp(app); onClose() }
+            AppTile(app, vm.pictures[app.packageName], Modifier.animateItem(), app.packageName in pinned, { vm.togglePin(app) }) { onOpen(app, it); onClose() }
         }
     }
 }

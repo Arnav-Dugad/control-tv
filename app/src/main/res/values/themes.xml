@@ -1,5 +1,5 @@
 <resources>
-    <color name="bg">#0B0C0E</color>
+    <color name="bg">#051013</color>
     <style name="Theme.ControlTv" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
     </style>

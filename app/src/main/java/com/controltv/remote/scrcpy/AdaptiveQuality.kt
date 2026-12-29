@@ -20,6 +20,7 @@ class AdaptiveQuality(start: Quality, best: Quality) {
     private var raisedAt = Long.MIN_VALUE / 2
     private var lastFrame = 0L
     private var lastQuiet = 0L
+    private var quickestTrip = Long.MAX_VALUE
 
     /** Returns the level to change to, or null to stay. Feed it every frame of the current level. */
     @Synchronized fun onFrame(ptsUs: Long, nowMs: Long): Quality? {
@@ -47,13 +48,27 @@ class AdaptiveQuality(start: Quality, best: Quality) {
         }
     }
 
-    /** Call now and then. A still screen sends no frames, which makes it the best time to sharpen the picture. */
-    @Synchronized fun onQuiet(nowMs: Long): Quality? {
+    /**
+     * Call now and then. A still screen sends no frames, which makes it the best time to sharpen the picture. A blocked
+     * network brings no frames either, but then the trip to the TV and back, [tripMs], takes longer than it did.
+     */
+    @Synchronized fun onQuiet(nowMs: Long, tripMs: Long?): Quality? {
         val quiet = nowMs - maxOf(lastFrame, lastQuiet)
         lastQuiet = nowMs
+        if (tripMs != null) {
+            quickestTrip = minOf(quickestTrip, tripMs)
+            if (tripMs - quickestTrip > LATE_MS) { goodMs = 0; return null }
+        }
         if (late > 0 || quiet < 2 * WINDOW_MS || level >= best) return null
         goodMs += minOf(quiet, 5 * WINDOW_MS)
         return if (goodMs >= holdMs) Quality.entries[level.ordinal + 1].also { raisedAt = nowMs } else null
+    }
+
+    /** The picture got stuck so badly that the TV gave up sending it. Returns the light level to start again with. */
+    @Synchronized fun onStuck(): Quality {
+        if (level != Quality.SAVER) holdMs = minOf(holdMs * 2, MAX_HOLD_MS)
+        onChanged(Quality.SAVER)
+        return level
     }
 
     /** The new level's frames start their own clock. */

@@ -36,6 +36,9 @@ class Ambient {
     @Volatile var fresh = false
     /** Samples in a row that were black, which is what copy protection looks like. */
     var blackFor by mutableStateOf(0); private set
+    /** Lights the room instead of the picture, while that is black. */
+    var cover: Bitmap? = null
+        set(value) { if (field !== value) { field = value; if (value != null) show(value) else fresh = true } }
     /** The picture's strongest colour. */
     var accent by mutableStateOf(Idle); private set
 
@@ -43,21 +46,28 @@ class Ambient {
     internal var version by mutableIntStateOf(0); private set
 
     private val sample = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
-    private val target = IntArray(W * H) { 0xFF120E0A.toInt() }
+    private val seen = IntArray(W * H)
+    private val target = IntArray(W * H) { 0xFF0A1517.toInt() }
     private val shown = FloatArray(W * H * 3)
     private val out = IntArray(W * H)
     private var settled = false
 
     /** Until the live picture is here, the last one lights the room. */
-    fun show(still: Bitmap) = take(Bitmap.createScaledBitmap(still, W, H, true))
+    fun show(still: Bitmap) {
+        val soft = if (still.config == Bitmap.Config.HARDWARE) still.copy(Bitmap.Config.ARGB_8888, false) else still
+        take(Bitmap.createScaledBitmap(soft, W, H, true))
+    }
 
     /** Reads the live picture if it changed. */
     fun look() {
         if (!fresh) { if (blackFor > 0) blackFor++; return }
         val source = view?.takeIf { it.isAvailable } ?: return
         fresh = false
-        take(source.getBitmap(sample))
-        blackFor = if (target.all { (it shr 16 and 255) + (it shr 8 and 255) + (it and 255) < 24 }) blackFor + 1 else 0
+        source.getBitmap(sample)
+        sample.getPixels(seen, 0, W, 0, 0, W, H)
+        // Subtitles still show over a film that may not be copied, so the lower part does not count.
+        blackFor = if ((0 until W * (H * 2 / 3)).all { i -> seen[i].let { (it shr 16 and 255) + (it shr 8 and 255) + (it and 255) } < 24 }) blackFor + 1 else 0
+        if (cover == null) take(sample)
     }
 
     private fun take(bitmap: Bitmap) {
@@ -117,7 +127,7 @@ class Ambient {
     }
 
     companion object {
-        val Idle = Color(0xFF9A6A3C)
+        val Idle = Color(0xFF3E9C97)
         internal const val W = 48
         internal const val H = 27
     }
@@ -163,8 +173,8 @@ fun RoomGlow(ambient: Ambient, stage: () -> Rect, strength: () -> Float) = Box(
     Modifier.fillMaxSize().drawWithContent {
         drawContent()
         val from = stage()
-        // Fade out before the lower controls, so that their labels always sit on a dark background.
-        drawRect(Brush.verticalGradient(0f to Tone.Room.copy(alpha = 0.35f), 1f to Tone.Room, startY = from.bottom, endY = from.bottom + size.height * 0.62f))
+        // Deeper toward the bottom, so that labels always sit on a dark background and the glass above still glows.
+        drawRect(Brush.verticalGradient(0f to Tone.Room.copy(alpha = 0.42f), 0.5f to Tone.Room.copy(alpha = 0.66f), 1f to Tone.Room.copy(alpha = 0.92f), startY = from.bottom, endY = size.height))
     },
 ) {
     Box(
@@ -175,7 +185,7 @@ fun RoomGlow(ambient: Ambient, stage: () -> Rect, strength: () -> Float) = Box(
         }.blur(11.dp, BlurredEdgeTreatment.Unbounded).drawBehind {
             if (ambient.version < 0) return@drawBehind // read here, so only the drawing repeats
             val r = stage()
-            val reach = Rect(r.left - r.width * 0.12f, r.top - r.height * 0.55f, r.right + r.width * 0.12f, r.bottom + r.height * 1.35f)
+            val reach = Rect(r.left - r.width * 0.12f, r.top - r.height * 0.55f, r.right + r.width * 0.12f, r.bottom + r.height * 2.6f)
             drawImage(
                 ambient.image.asImageBitmap(),
                 dstOffset = IntOffset((reach.left / SHRINK).roundToInt(), (reach.top / SHRINK).roundToInt()),
@@ -187,7 +197,7 @@ fun RoomGlow(ambient: Ambient, stage: () -> Rect, strength: () -> Float) = Box(
 
 private const val SHRINK = 8
 
-/** Two soft pools of lamp light, for screens without a picture. */
+/** Two soft pools of light, for screens without a picture. */
 fun Modifier.roomLight(left: Color, right: Color, centerY: Float, strength: Float) = drawWithContent {
     val radius = size.maxDimension * 0.52f
     listOf(0.12f to left, 0.88f to right).forEach { (x, color) ->

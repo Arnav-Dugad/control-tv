@@ -71,20 +71,20 @@ private fun Stop(step: CheckStep, last: Boolean) {
                 if (last) return@drawBehind
                 val x = size.width / 2; val from = 36.dp.toPx(); val width = 3.dp.toPx()
                 drawLine(Tone.Rim, Offset(x, from), Offset(x, size.height), width)
-                if (lit > 0f) drawLine(Tone.Lamp, Offset(x, from), Offset(x, from + (size.height - from) * lit), width)
+                if (lit > 0f) drawLine(Tone.Light, Offset(x, from), Offset(x, from + (size.height - from) * lit), width)
             },
         ) {
             AnimatedContent(step.state, transitionSpec = { (fadeIn() + scaleIn(spring(0.5f, 500f), 0.6f)) togetherWith fadeOut(tween(100)) }, label = "stop") { state ->
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).background(if (state == CheckStep.State.GOOD) Tone.Lamp else Tone.Raised).drawBehind {
+                    Modifier.size(36.dp).clip(CircleShape).background(if (state == CheckStep.State.GOOD) Tone.Light else Tone.Raised).drawBehind {
                         if (state == CheckStep.State.RUNNING) {
                             val w = 3.dp.toPx()
-                            drawArc(Tone.Lamp, spin, 100f, false, Offset(w, w), Size(size.width - 2 * w, size.height - 2 * w), style = Stroke(w, cap = StrokeCap.Round))
+                            drawArc(Tone.Light, spin, 100f, false, Offset(w, w), Size(size.width - 2 * w, size.height - 2 * w), style = Stroke(w, cap = StrokeCap.Round))
                         }
                     },
                     Alignment.Center,
                 ) {
-                    if (state == CheckStep.State.GOOD) Icon(painterResource(R.drawable.ic_check), "Fine", Modifier.size(20.dp), tint = Tone.OnLamp)
+                    if (state == CheckStep.State.GOOD) Icon(painterResource(R.drawable.ic_check), "Fine", Modifier.size(20.dp), tint = Tone.OnLight)
                     if (state == CheckStep.State.PROBLEM) Icon(painterResource(R.drawable.ic_close), "Problem", Modifier.size(20.dp), tint = Tone.Danger)
                 }
             }

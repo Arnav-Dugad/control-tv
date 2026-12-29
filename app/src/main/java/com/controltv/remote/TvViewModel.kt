@@ -6,6 +6,7 @@ import com.controltv.remote.link.InUse
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.graphics.Bitmap
@@ -18,6 +19,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.controltv.remote.data.AppPictures
+import com.controltv.remote.data.PadMode
+import com.controltv.remote.data.RemoteLayout
 import com.controltv.remote.data.Quality
 import com.controltv.remote.data.SleepTimer
 import com.controltv.remote.data.SnapshotStore
@@ -35,6 +38,8 @@ import com.controltv.remote.scrcpy.ControlMessage
 import com.controltv.remote.scrcpy.NowPlaying
 import com.controltv.remote.scrcpy.ScrcpySession
 import com.controltv.remote.scrcpy.TvApp
+import com.controltv.remote.scrcpy.TvCare
+import com.controltv.remote.scrcpy.TvInput
 import com.controltv.remote.scrcpy.TvReports
 import com.controltv.remote.scrcpy.Volume
 import com.controltv.remote.scrcpy.VideoRenderer
@@ -49,6 +54,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -56,6 +62,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.ConnectException
@@ -125,7 +132,18 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     var latencyMs by mutableStateOf<Int?>(null); private set
     var hasPicture by mutableStateOf(false); private set
     var sleepTimer by mutableStateOf<SleepTimer?>(null); private set
-    var swipePad by mutableStateOf(store.swipePad); private set
+    var padMode by mutableStateOf(store.padMode); private set
+    var layout by mutableStateOf(store.layout); private set
+    var guided by mutableStateOf(store.guided); private set
+    /** Whether the TV's screen is on. Null on a TV that does not say. */
+    var awake by mutableStateOf<Boolean?>(null); private set
+    /** The app on the TV's screen. Null on a TV that does not say. */
+    var front by mutableStateOf<String?>(null); private set
+    /** The TV's sockets; null until asked for. */
+    var inputs by mutableStateOf<List<TvInput>?>(null); private set
+    var care by mutableStateOf<TvCare?>(null); private set
+    /** What the TV is being asked to do in its care screen. */
+    var caring by mutableStateOf<String?>(null); private set
     var snapshots by mutableStateOf(store.tvs.mapNotNull { tv -> snapshotsOnDisk.load(tv.id)?.let { tv.id to it } }.toMap()); private set
     var notice by mutableStateOf<String?>(null)
     var appLock by mutableStateOf(store.appLock); private set
@@ -146,6 +164,14 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private var tunnel: PhoneLink.Tunnel? = null
     private var turn: PhoneLink.Turn? = null
     private var insist = false
+    private var reports: TvReports? = null
+    /** Until then, silence only means that the TV is starting up again. */
+    @Volatile private var restartingUntil = 0L
+    private var mouseIn: ScrcpySession? = null
+    /** The connection was given up because the TV stopped answering. */
+    @Volatile private var stuck = false
+    /** What the TV itself said last. */
+    @Volatile private var lastAwake: Boolean? = null
 
     init {
         KadbCert.configure(
@@ -187,6 +213,9 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     fun leave() {
         closeCheck()
         disconnect(keepLink = true)
+        restartingUntil = 0
+        inputs = null
+        care = null
         current = null
     }
 
@@ -212,8 +241,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         link = Link.Off
         freezePicture()
         latencyMs = null
-        volume = null
-        playing = null
+        forgetReports()
         closeAsync(session, kadb)
         if (!keepLink) PhoneLink.drop()
     }
@@ -229,7 +257,13 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun changeFloating(value: Boolean) { floatWhenLeaving = value; store.floating = value }
     fun changeSound(value: Sound) { sound = value; store.sound = value; restartSession() }
-    fun changeSwipePad(value: Boolean) { swipePad = value; store.swipePad = value }
+    fun changePadMode(value: PadMode) {
+        if (padMode == PadMode.POINTER && value != PadMode.POINTER) mouseIn?.let { mouseIn = null; it.send(ControlMessage.unplugMouse()) }
+        padMode = value
+        store.padMode = value
+    }
+    fun changeLayout(value: RemoteLayout) { layout = value; store.layout = value }
+    fun guideSeen() { guided = true; store.guided = true }
     fun changeAppLock(value: Boolean) { appLock = value; store.appLock = value }
 
     /** When a volume key was last used, so the remote can show the level. */
@@ -245,6 +279,97 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     fun touch(action: Int, x: Int, y: Int) {
         val (w, h) = videoSize
         session?.send(ControlMessage.touch(action, x.coerceIn(0, w - 1), y.coerceIn(0, h - 1), w, h))
+    }
+
+    /** Moves the TV's own mouse pointer, which appears with the first movement and leaves with the pointer mode. */
+    fun pointer(dx: Int, dy: Int, pressed: Boolean, wheel: Int = 0) {
+        val s = session ?: return
+        if (mouseIn !== s) { mouseIn = s; s.send(ControlMessage.plugMouse()) }
+        s.send(ControlMessage.mouse(dx, dy, pressed, wheel))
+    }
+
+    /** Jumps to a moment in what is playing. The bar goes there at once; the TV's next report corrects it if needed. */
+    fun seek(ms: Long) {
+        val now = playing ?: return
+        val to = reports ?: return
+        playing = now.movedTo(ms, SystemClock.elapsedRealtime())
+        viewModelScope.launch(Dispatchers.IO) { runCatching { to.seek(now.packageName, ms) }.onFailure { Log.w(TAG, "Could not seek", it) } }
+    }
+
+    fun turnOn() = press(KeyEvent.KEYCODE_WAKEUP)
+
+    /** Turning off shows at once, while there is still a picture to fold away. If the TV stays on after all, so does this. */
+    fun togglePower() {
+        press(KeyEvent.KEYCODE_POWER)
+        if (awake != true) return
+        awake = false
+        viewModelScope.launch { delay(4000); if (awake == false) awake = lastAwake }
+    }
+
+    fun loadInputs() = background("Could not list the TV's inputs") { inputs = TvReports.inputs(connected()) }
+
+    /** Opens a socket by name, the way the TV's own input menu does. */
+    fun openInput(input: TvInput) = background("Could not switch the input") {
+        val address = "content://android.media.tv/passthrough/" + Uri.encode(input.id).replace("'", "%27")
+        val answer = connected().shell("am start -a android.intent.action.VIEW -d '$address'")
+        if ("Error" in answer.allOutput) throw UserError("The TV did not switch to ${input.name}")
+    }
+
+    fun loadCare() = background("Could not check the TV's storage") {
+        TvCare.parse(connected().shell(TvCare.COMMAND).output)?.let { care = it }
+    }
+
+    fun clearCaches() = tend("Clearing temporary files…", "Could not clear temporary files") { k ->
+        val before = TvCare.parse(k.shell(TvCare.COMMAND).output)?.free
+        k.shell("pm trim-caches 999G")
+        val now = TvCare.parse(k.shell(TvCare.COMMAND).output)
+        care = now
+        val freed = if (now != null && before != null) (now.free - before) / 1_000_000 else 0
+        notice = if (freed > 0) "Freed $freed MB on the TV" else "The TV had no temporary files to clear"
+    }
+
+    /** Ends an app that hangs. The next start is a fresh one. */
+    fun closeApp(app: TvApp) = tend("Closing ${app.name}…", "Could not close ${app.name}") { k ->
+        k.shell("am force-stop ${known(app)}")
+        notice = "${app.name} is closed"
+    }
+
+    fun removeApp(app: TvApp) = tend("Removing ${app.name}…", "Could not remove ${app.name}") { k ->
+        if ("Success" !in k.shell("pm uninstall --user 0 ${known(app)}").allOutput) throw UserError("The TV did not allow it")
+        val tv = current
+        withContext(Dispatchers.Main) {
+            apps = apps - app
+            tv?.let { store.saveApps(it.id, apps) }
+            notice = "${app.name} is removed from the TV"
+        }
+        care = TvCare.parse(k.shell(TvCare.COMMAND).output)
+    }
+
+    fun restartTv() = background("Could not restart the TV") {
+        val k = connected()
+        restartingUntil = SystemClock.elapsedRealtime() + RESTART_MS
+        // The TV hangs up while it goes down, so an error here is what success looks like.
+        runCatching { k.shell("svc power reboot || reboot") }
+        delay(1500)
+        closeAsync(session, kadb) // some TVs go down without saying goodbye
+    }
+
+    private fun tend(what: String, failure: String, block: suspend (Kadb) -> Unit) {
+        if (caring != null) return
+        caring = what
+        background(failure) { try { block(connected()) } finally { caring = null } }
+    }
+
+    /** Only names the TV itself listed may become part of a command. */
+    private fun known(app: TvApp) = app.packageName.takeIf { name -> apps.any { it.packageName == name } && Regex("""[A-Za-z][\w.]*""").matches(name) } ?: throw UserError("Unknown app")
+
+    private fun forgetReports() {
+        volume = null
+        playing = null
+        awake = null
+        lastAwake = null
+        front = null
+        reports = null
     }
 
     /** Applies a text-field edit to the TV as it happens, like a real keyboard. */
@@ -469,7 +594,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                     val id = tv.link
                     var port = tv.port
                     inUse?.let { by -> inUse = null; turn = waitForTurn(id!!, by) }
-                    link = Link.Connecting(
+                    if (SystemClock.elapsedRealtime() >= restartingUntil) link = Link.Connecting(
                         if (wasConnected) "Reconnecting…"
                         else "Connecting… If the TV asks, tick “Always allow from this computer”, then move left to Allow."
                     )
@@ -507,6 +632,8 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     link = Link.On(encrypted = route == AddressPolicy.Route.TAILSCALE)
                     wasConnected = true
+                    // A TV that answers right after being asked to restart has yet to go down.
+                    if (SystemClock.elapsedRealtime() > restartingUntil - RESTART_MS + GOING_DOWN_MS) restartingUntil = 0
                     val since = System.nanoTime()
                     if (store.apps(tv.id).isEmpty()) loadApps() else fetchPictures()
                     val reason = coroutineScope {
@@ -534,9 +661,21 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
                     inUse = e
                 } catch (e: Exception) {
                     Log.w(TAG, "Connection problem", e)
+                    // The same picture would only get stuck again.
+                    val wasStuck = stuck || e.message.orEmpty().contains("send timeout")
+                    stuck = false
+                    if (chosenQuality == null && wasStuck) {
+                        level = adaptive.onStuck()
+                        store.saveSettledQuality(connectivity.isActiveNetworkMetered, level)
+                    }
                     closeAsync(session, kadb)
                     turn?.release()
                     turn = null
+                    if (SystemClock.elapsedRealtime() < restartingUntil) {
+                        link = Link.Connecting("The TV is restarting. This takes about two minutes.")
+                        delay(4000)
+                        continue
+                    }
                     if (!wasConnected || e is UserError || e is NotAllowed || retries >= MAX_RETRIES) {
                         link = Link.Failed(explain(e), canPair = e is ConnectException || e is AdbPairAuthException || e is DebuggingOff || e is HungUp)
                         return
@@ -552,8 +691,7 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Another phone has the remote. Stay ready, and carry on as soon as that phone is done. */
     private suspend fun waitForTurn(id: String, first: InUse): PhoneLink.Turn? {
-        volume = null
-        playing = null
+        forgetReports()
         latencyMs = null
         link = Link.Busy(first.by)
         while (true) {
@@ -646,17 +784,33 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun followReports() {
         val reports = kadb?.let { k -> runCatching { TvReports.open(k) }.getOrNull() } ?: return
         coroutineScope {
-            val reader = launch { runCatching { reports.watch({ volume = it }, { playing = it }) }.onFailure { Log.i(TAG, "Reports ended: $it") } }
-            try { reader.join() } finally { withContext(NonCancellable) { runCatching { reports.close() } } }
+            this@TvViewModel.reports = reports
+            val reader = launch { runCatching { reports.watch({ volume = it }, { playing = it }, { lastAwake = it; awake = it }, { front = it }) }.onFailure { Log.i(TAG, "Reports ended: $it") } }
+            try { reader.join() } finally { if (this@TvViewModel.reports === reports) forgetReports(); withContext(NonCancellable) { runCatching { reports.close() } } }
         }
     }
 
+    /**
+     * Asks the TV for a sign of life every few seconds. A stuck connection can look open for a minute or longer, and
+     * the picture just stands still, so without an answer it is closed here, which starts a fresh one.
+     */
     private suspend fun measureLatency() {
         while (true) {
-            if (chosenQuality == null) {
-                (adaptive.limit(ceiling(connectivity.isActiveNetworkMetered)) ?: adaptive.onQuiet(SystemClock.elapsedRealtime()))?.let(levels::trySend)
+            val k = kadb
+            // The question blocks until it is answered, so it must not hold up this check.
+            val answer = viewModelScope.async(Dispatchers.IO) { k?.let { runCatching { ScrcpySession.ping(it) }.getOrNull() } }
+            val answerMs = try {
+                withTimeout(STUCK_MS) { answer.await() }
+            } catch (_: TimeoutCancellationException) {
+                Log.w(TAG, "The TV has not answered for $STUCK_MS ms")
+                stuck = true
+                withContext(NonCancellable) { runCatching { k?.close() } }
+                return
             }
-            latencyMs = if (current?.link != null) PhoneLink.roundTripMs else kadb?.let { k -> runCatching { ScrcpySession.ping(k) }.getOrNull() }
+            if (chosenQuality == null) {
+                (adaptive.limit(ceiling(connectivity.isActiveNetworkMetered)) ?: adaptive.onQuiet(SystemClock.elapsedRealtime(), answerMs?.toLong()))?.let(levels::trySend)
+            }
+            latencyMs = if (current?.link != null) PhoneLink.roundTripMs else answerMs
             delay(4000)
         }
     }
@@ -820,6 +974,9 @@ class TvViewModel(private val app: Application) : AndroidViewModel(app) {
         private const val LAST_STEP = "One last step: the TV has to let this phone in. Tap Pair with a code to see how."
         private const val FIXED_PORT = 5555
         private const val MAX_RETRIES = 5
+        private const val RESTART_MS = 300_000L
+        private const val GOING_DOWN_MS = 25_000L
+        private const val STUCK_MS = 12_000L
         private const val STABLE_NANOS = 30_000_000_000L
     }
 }

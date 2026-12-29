@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -191,14 +192,14 @@ private fun ColumnScope.Side(phones: Map<String, String>, settings: DebugSetting
         if (phones.size > 1) Text("One phone at a time has the remote. Another can take over.", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
     }
     when (val u = Updater.state) {
-        is Update.Ready -> TvButton("Install version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Lamp) { Updater.install(context) }
+        is Update.Ready -> TvButton("Install version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Light) { Updater.install(context) }
         is Update.Downloading -> Text("Getting version ${u.release.version}  ${(u.progress * 100).toInt()}%", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
-        is Update.Available -> TvButton("Download version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Lamp) { Updater.download(context, u.release) }
+        is Update.Available -> TvButton("Download version ${u.release.version}", Modifier.fillMaxWidth(), Tone.Light) { Updater.download(context, u.release) }
         is Update.Installing -> Text("Installing version ${u.release.version}…", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
         Update.None -> TvButton(if (Updater.checking) "Checking…" else "Check for updates", Modifier.fillMaxWidth()) { Updater.check(context, asked = true) }
     }
     LaunchedEffect(Updater.notice) { if (Updater.notice != null) { delay(6000); Updater.notice = null } }
-    Text(stringResource(R.string.made_by), color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+    Text(stringResource(R.string.made_by), color = Tone.Light, style = MaterialTheme.typography.labelLarge)
     Text(Updater.notice ?: "Version ${BuildConfig.VERSION_NAME}", color = Tone.Muted, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -209,7 +210,7 @@ private fun Approve(request: PairRequest) = Column(
     val allow = remember { FocusRequester() }
     LaunchedEffect(request) { runCatching { allow.requestFocus() } }
     Text("Let “${request.phone}” control this TV?", color = Tone.Text, style = MaterialTheme.typography.headlineMedium)
-    Text(request.code, color = Tone.Lamp, style = MaterialTheme.typography.displaySmall.copy(fontSize = 84.sp, lineHeight = 92.sp, letterSpacing = 2.sp))
+    Text(request.code, color = Tone.Light, style = MaterialTheme.typography.displaySmall.copy(fontSize = 84.sp, lineHeight = 92.sp, letterSpacing = 2.sp))
     Text("Allow it only if your phone shows this same number.", color = Tone.Muted, style = MaterialTheme.typography.bodyLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         TvButton("Allow", Modifier.width(200.dp).focusRequester(allow)) { request.answer.complete(true) }
@@ -221,25 +222,27 @@ private fun Approve(request: PairRequest) = Column(
 private fun Step(number: Int, text: String, done: Boolean = false) = Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.size(36.dp).clip(CircleShape).background(Tone.Raised), Alignment.Center) {
         if (done) Icon(painterResource(R.drawable.ic_check), "Done", Modifier.size(20.dp), tint = Tone.Good)
-        else Text("$number", color = Tone.Lamp, style = MaterialTheme.typography.labelLarge)
+        else Text("$number", color = Tone.Light, style = MaterialTheme.typography.labelLarge)
     }
     Text(text, color = if (done) Tone.Muted else Tone.Text, style = MaterialTheme.typography.bodyLarge)
 }
 
-/** A button made for a D-pad: whatever has focus fills with light and lifts, readable from the sofa. */
+/** A button made for a D-pad: whatever has focus, or the phone's pointer on it, fills with light and lifts, readable from the sofa. */
 @Composable
 private fun TvButton(text: String, modifier: Modifier = Modifier, color: Color = Tone.Text, trailing: String? = null, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    val focused by source.collectIsFocusedAsState()
+    val chosen by source.collectIsFocusedAsState()
+    val hovered by source.collectIsHoveredAsState()
+    val focused = chosen || hovered
     val scale by animateFloatAsState(if (focused) 1.04f else 1f, Bouncy, label = "focus")
-    val fill by animateColorAsState(if (focused) Tone.Lamp else Tone.Raised, tween(140), label = "fill")
-    val ink = if (focused) Tone.OnLamp else color
+    val fill by animateColorAsState(if (focused) Tone.Light else Tone.Raised, tween(140), label = "fill")
+    val ink = if (focused) Tone.OnLight else color
     Row(
         modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clickable(source, null, onClick = onClick)
             .clip(RoundedCornerShape(18.dp)).background(fill).heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 14.dp),
         if (trailing == null) Arrangement.Center else Arrangement.SpaceBetween, Alignment.CenterVertically,
     ) {
         Text(text, Modifier.weight(1f, fill = false), color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (trailing != null) Text(trailing, color = if (focused) Tone.OnLamp else Tone.Muted, style = MaterialTheme.typography.bodySmall)
+        if (trailing != null) Text(trailing, color = if (focused) Tone.OnLight else Tone.Muted, style = MaterialTheme.typography.bodySmall)
     }
 }

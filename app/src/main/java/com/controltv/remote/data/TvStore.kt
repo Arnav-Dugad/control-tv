@@ -70,9 +70,18 @@ class TvStore(context: Context) {
         get() = Sound.entries.firstOrNull { it.name == prefs.getString("sound", null) } ?: Sound.OFF
         set(value) = prefs.edit { putString("sound", value.name) }
 
-    var swipePad: Boolean
-        get() = prefs.getBoolean("swipe", false)
-        set(value) = prefs.edit { putBoolean("swipe", value) }
+    var padMode: PadMode
+        get() = PadMode.entries.firstOrNull { it.name == prefs.getString("pad", null) } ?: if (prefs.getBoolean("swipe", false)) PadMode.SWIPE else PadMode.BUTTONS
+        set(value) = prefs.edit { putString("pad", value.name) }
+
+    var layout: RemoteLayout
+        get() = RemoteLayout.decode(prefs.getString("layout", null))
+        set(value) = prefs.edit { putString("layout", value.encode()) }
+
+    /** The gesture guide has been offered, and either watched or put away. */
+    var guided: Boolean
+        get() = prefs.getBoolean("guided", false)
+        set(value) = prefs.edit { putBoolean("guided", value) }
 
     fun apps(tvId: String): List<TvApp> = JSONArray(prefs.getString("apps_$tvId", "[]")).let { a ->
         List(a.length()) { a.getJSONObject(it) }

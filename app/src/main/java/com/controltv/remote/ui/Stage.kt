@@ -8,10 +8,10 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -37,11 +38,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.controltv.remote.Link
 import com.controltv.remote.TvViewModel
-import com.controltv.remote.scrcpy.ControlMessage
+import com.controltv.remote.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
-fun Stage(vm: TvViewModel, ambient: Ambient, still: Bitmap?, modifier: Modifier = Modifier, onPair: () -> Unit, onCheck: () -> Unit) {
+fun Stage(
+    vm: TvViewModel, ambient: Ambient, zoom: Zoom, still: Bitmap?, theatre: Boolean, places: Places, modifier: Modifier = Modifier,
+    onPair: () -> Unit, onCheck: () -> Unit, onOpenPlaying: () -> Unit,
+) {
     LaunchedEffect(vm.hasPicture) {
         var sinceSaved = 0
         while (vm.hasPicture) {
@@ -68,17 +73,39 @@ fun Stage(vm: TvViewModel, ambient: Ambient, still: Bitmap?, modifier: Modifier 
         vm.justJoined = false
         arrival.animateTo(0f, tween(1300, 350, FastOutSlowInEasing))
     }
-    Box(modifier.background(Color.Black).drawWithContent { drawContent(); if (arrival.value > 0f) drawRect(Tone.Lamp, alpha = arrival.value) }, Alignment.Center) {
-        if (vm.mirror) Picture(vm, ambient)
-        AnimatedVisibility(!vm.hasPicture || !vm.mirror, enter = fadeIn(tween(160)), exit = fadeOut(tween(650, easing = LinearOutSlowInEasing))) { Waiting(vm, still, onPair, onCheck) }
-        AnimatedVisibility(
-            vm.hasPicture && ambient.blackFor > 5000 / SAMPLE_MS && !vm.floating,
-            Modifier.align(Alignment.BottomCenter).padding(10.dp), enter = fadeIn() + slideInVertically { it }, exit = fadeOut(),
-        ) { Pill("Picture is dark or copy-protected. The remote still works.") }
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    val off = vm.awake == false
+    val fold = rememberFold(off)
+    Box(modifier.background(Color.Black).drawWithContent { drawContent(); if (arrival.value > 0f) drawRect(Tone.Light, alpha = arrival.value) }, Alignment.Center) {
+        Box(Modifier.fillMaxSize().folding(fold), Alignment.Center) {
+            if (vm.mirror) Picture(vm, ambient, zoom) { haptics.tick(); scope.launch { zoom.reset() } }
+            AnimatedVisibility(!vm.hasPicture || !vm.mirror, enter = fadeIn(tween(160)), exit = fadeOut(tween(650, easing = LinearOutSlowInEasing))) { Waiting(vm, still, onPair, onCheck) }
+            AnimatedVisibility(theatre && !off && !vm.floating, enter = fadeIn(tween(700)), exit = fadeOut(tween(250))) { Theatre(vm, places, onOpenPlaying) }
+            AnimatedVisibility(
+                zoom.on && !vm.floating, Modifier.align(Alignment.TopStart).padding(10.dp), enter = fadeIn() + scaleIn(Bouncy, 0.7f), exit = fadeOut(),
+            ) {
+                Row(
+                    Modifier.heightIn(min = 40.dp).pressable("Show the whole picture", shape = CircleShape, fill = Tone.Room.copy(alpha = 0.78f)) { scope.launch { zoom.reset() } }.padding(horizontal = 14.dp),
+                    Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+                ) {
+                    Text("%.1f×".format(zoom.scale), color = Tone.Light, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+                    Icon(painterResource(R.drawable.ic_close), null, Modifier.size(15.dp), tint = Tone.Text)
+                }
+            }
+        }
+        AnimatedVisibility(off && fold.value < 0.02f, enter = fadeIn(tween(600, 200)), exit = fadeOut(tween(100))) { Asleep(vm) }
     }
 }
 
-private const val SAMPLE_MS = 66L
+/** The TV is off, and one tap brings it back. */
+@Composable
+private fun Asleep(vm: TvViewModel) = Column(Modifier.fillMaxSize().background(Color.Black).padding(16.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+    Text("The TV is off", style = MaterialTheme.typography.titleLarge)
+    if (!vm.floating) PrimaryButton("Turn on", onClick = vm::turnOn)
+}
+
+internal const val SAMPLE_MS = 66L
 
 @Composable
 private fun Pill(text: String, modifier: Modifier = Modifier) = Text(
@@ -87,7 +114,7 @@ private fun Pill(text: String, modifier: Modifier = Modifier) = Text(
 )
 
 @Composable
-private fun Picture(vm: TvViewModel, ambient: Ambient) {
+private fun Picture(vm: TvViewModel, ambient: Ambient, zoom: Zoom, onSettled: () -> Unit) {
     val (w, h) = vm.videoSize
     AndroidView(
         factory = { context ->
@@ -109,27 +136,8 @@ private fun Picture(vm: TvViewModel, ambient: Ambient) {
             }
         },
         modifier = Modifier.aspectRatio(w.toFloat() / h).semantics { contentDescription = "TV screen, touch to interact" }
-            .pointerInput(w, h) {
-                fun send(action: Int, at: Offset) =
-                    vm.touch(action, (at.x / size.width * w).toInt(), (at.y / size.height * h).toInt())
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    var last = down.position
-                    send(ControlMessage.ACTION_DOWN, last)
-                    try {
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            last = change.position
-                            change.consume()
-                            if (!change.pressed) break
-                            send(ControlMessage.ACTION_MOVE, last)
-                        }
-                    } finally {
-                        send(ControlMessage.ACTION_UP, last)
-                    }
-                }
-            },
+            .pointerInput(w, h) { touchOrZoom(zoom, onSettled) { action, at -> vm.touch(action, (at.x / size.width * w).toInt(), (at.y / size.height * h).toInt()) } }
+            .graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.pan.x; translationY = zoom.pan.y },
     )
 }
 
@@ -180,7 +188,7 @@ private fun Waiting(vm: TvViewModel, still: Bitmap?, onPair: () -> Unit, onCheck
     }
 }
 
-/** A soft band of lamp light passing over the picture while it wakes up. */
+/** A soft band of light passing over the picture while it wakes up. */
 @Composable
 private fun Sweep() {
     val sweep by rememberInfiniteTransition(label = "sweep").animateFloat(
@@ -190,7 +198,7 @@ private fun Sweep() {
         val x = size.width * sweep
         drawRect(
             Brush.linearGradient(
-                listOf(Color.Transparent, Tone.Lamp.copy(alpha = 0.26f), Color.Transparent),
+                listOf(Color.Transparent, Tone.Light.copy(alpha = 0.22f), Color.Transparent),
                 Offset(x - size.width * 0.3f, 0f), Offset(x + size.width * 0.3f, size.height * 0.4f),
             )
         )

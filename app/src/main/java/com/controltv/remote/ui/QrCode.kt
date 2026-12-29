@@ -42,5 +42,5 @@ fun QrCode(text: String, label: String, modifier: Modifier = Modifier) {
 }
 
 private const val QUIET = 4
-private val Paper = Color(0xFFFFF6EA)
-private val Ink = Color(0xFF17120C)
+private val Paper = Tone.Text
+private val Ink = Tone.Room

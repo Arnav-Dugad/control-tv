@@ -1,10 +1,14 @@
 package com.controltv.remote.ui
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,15 +26,20 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import com.controltv.remote.TvViewModel
 import com.controltv.remote.scrcpy.ControlMessage
 import kotlinx.coroutines.coroutineScope
@@ -112,15 +121,26 @@ suspend fun PointerInputScope.holdKeys(vm: TvViewModel, onPress: (Int?) -> Unit,
         }
     }
 
+/** An icon with its name under it, for keys that not everybody knows by sight. */
+@Composable
+fun Captioned(@DrawableRes icon: Int, caption: String, tint: Color = Tone.Text) = Column(
+    Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(5.dp), Alignment.CenterHorizontally,
+) {
+    AnimatedContent(icon, transitionSpec = { (fadeIn(tween(180)) + scaleIn(Bouncy, 0.6f)) togetherWith fadeOut(tween(80)) }, label = "icon") { Icon(painterResource(it), null, Modifier.size(23.dp), tint = tint) }
+    AnimatedContent(caption, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(80)) }, label = "caption") {
+        Text(it, color = Tone.Text.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall, maxLines = 1, autoSize = shrinkFrom(11))
+    }
+}
+
 @Composable
 fun KeyButton(
     vm: TvViewModel, @DrawableRes icon: Int, label: String, code: Int, modifier: Modifier = Modifier,
-    shape: Shape = CircleShape, color: Color = Tone.Surface, tint: Color = Tone.Text, text: String? = null, raised: Boolean = true,
+    shape: Shape = CircleShape, color: Color = Tone.Glass, tint: Color = Tone.Text, text: String? = null, raised: Boolean = true, caption: String? = null,
 ) {
     var pressed by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val depth = rememberKeyDepth(pressed)
-    val fill by animateColorAsState(if (pressed) Tone.Rim else color, tween(if (pressed) 40 else 260), label = "fill")
+    val fill by animateColorAsState(if (pressed) Tone.GlassPressed else color, tween(if (pressed) 40 else 260), label = "fill")
     Box(
         modifier
             .sinking(depth)
@@ -134,37 +154,38 @@ fun KeyButton(
             },
         Alignment.Center,
     ) {
-        if (text != null) Text(text, Modifier.padding(horizontal = 6.dp), color = tint, style = MaterialTheme.typography.titleMedium, maxLines = 1, autoSize = shrinkFrom(17))
+        if (text != null) Text(text, Modifier.padding(horizontal = 6.dp), color = tint, style = MaterialTheme.typography.titleMedium, maxLines = 1, autoSize = shrinkFrom(16))
+        else if (caption != null) Captioned(icon, caption, tint)
         else Icon(painterResource(icon), null, tint = tint)
     }
 }
 
 @Composable
 fun RoundIcon(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, tint: Color = Tone.Text, onClick: () -> Unit) = Box(
-    modifier.size(48.dp).pressable(shape = CircleShape, fill = Tone.Surface.copy(alpha = 0.85f), onClick = onClick),
+    modifier.size(48.dp).pressable(shape = CircleShape, fill = Tone.Glass, onClick = onClick),
     Alignment.Center,
 ) { Icon(painterResource(icon), label, tint = tint) }
 
 @Composable
 fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    val fill by animateColorAsState(if (enabled) Tone.Lamp else Tone.Raised, label = "primary")
+    val fill by animateColorAsState(if (enabled) Tone.Light else Tone.Raised, label = "primary")
     Box(
         modifier.heightIn(min = 54.dp).pressable(enabled = enabled, shape = CircleShape, fill = fill, onClick = onClick)
             .padding(horizontal = 26.dp, vertical = 14.dp),
         Alignment.Center,
-    ) { Text(text, color = if (enabled) Tone.OnLamp else Tone.Muted, style = MaterialTheme.typography.labelLarge) }
+    ) { Text(text, color = if (enabled) Tone.OnLight else Tone.Muted, style = MaterialTheme.typography.labelLarge) }
 }
 
 @Composable
 fun QuietButton(text: String, modifier: Modifier = Modifier, color: Color = Tone.Text, onClick: () -> Unit) = Box(
-    modifier.heightIn(min = 48.dp).pressable(onClick = onClick).clip(CircleShape).border(1.dp, Tone.Rim, CircleShape)
+    modifier.heightIn(min = 48.dp).pressable(onClick = onClick).clip(CircleShape).background(Tone.Glass).keySurface(CircleShape)
         .padding(horizontal = 20.dp, vertical = 12.dp),
     Alignment.Center,
 ) { Text(text, color = color, style = MaterialTheme.typography.labelLarge) }
 
 /** For words in a fixed space: as large as asked for, but never cut off. */
 @Composable
-private fun shrinkFrom(size: Int) = TextAutoSize.StepBased(9.sp, size.sp, 0.5.sp)
+fun shrinkFrom(size: Int) = TextAutoSize.StepBased(9.sp, size.sp, 0.5.sp)
 
 /** Segmented choice whose highlight slides between options. */
 @Composable
@@ -172,15 +193,15 @@ fun <T> Segments(options: List<Pair<T, String>>, selected: T, modifier: Modifier
     val index = options.indexOfFirst { it.first == selected }
     val position by animateFloatAsState(index.coerceAtLeast(0).toFloat(), spring(0.75f, 500f), label = "segment")
     val haptics = rememberHaptics()
-    BoxWithConstraints(modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(Tone.Raised).padding(4.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().height(48.dp).clip(CircleShape).background(Tone.Room.copy(alpha = 0.5f)).padding(4.dp)) {
         val width = maxWidth / options.size
         if (index >= 0) Box(
             Modifier.width(width).fillMaxHeight().graphicsLayer { translationX = position * width.toPx() }
-                .clip(CircleShape).background(Tone.Lamp)
+                .clip(CircleShape).background(Tone.Light).keySurface(CircleShape)
         )
         Row(Modifier.fillMaxSize().semantics { selectableGroup() }) {
             options.forEachIndexed { i, (value, label) ->
-                val color by animateColorAsState(if (i == index) Tone.OnLamp else Tone.Text, label = "segment text")
+                val color by animateColorAsState(if (i == index) Tone.OnLight else Tone.Text, label = "segment text")
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                         .clickable(role = Role.RadioButton) {
@@ -210,13 +231,27 @@ fun Sheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.(
     onDismissRequest = onClose,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     containerColor = Tone.Surface,
-    shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+    contentColor = Tone.Text,
+    scrimColor = Tone.Room.copy(alpha = 0.6f),
+    shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp),
 ) {
     Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp), Arrangement.spacedBy(14.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium)
         content()
     }
 }
+
+/** Under another page: still visible while that one moves, but no longer there for a screen reader. */
+fun Modifier.covered(by: Boolean) = if (by) clearAndSetSemantics {} else this
+
+/** For a page on top of others: touches between its controls do not fall through. */
+fun Modifier.onTop() = pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
+
+/** A rectangle on its way from this one to [to], for things that grow out of one place into another. */
+fun Rect.toward(to: Rect, progress: Float) = lerp(this, to, progress)
+
+/** Where something is in the window, whichever window it belongs to. */
+fun LayoutCoordinates.onScreen() = Rect(positionOnScreen(), size.toSize())
 
 /** Fades and lifts content in, one group after another. */
 @Composable

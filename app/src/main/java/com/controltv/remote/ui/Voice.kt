@@ -129,19 +129,19 @@ fun VoiceSheet(vm: TvViewModel, onClose: () -> Unit) = Sheet("Speak to type", on
         val loud by animateFloatAsState(listener.level, spring(0.6f, 260f), label = "voice")
         val awake by animateFloatAsState(if (listener.listening) 1f else 0f, tween(300), label = "awake")
         val breath by rememberInfiniteTransition(label = "breath").animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
-        val fill by animateColorAsState(if (listener.listening) Tone.Lamp else Tone.Raised, label = "mic")
+        val fill by animateColorAsState(if (listener.listening) Tone.Light else Tone.Raised, label = "mic")
         Box(
             Modifier.size(84.dp).drawBehind {
                 val base = size.minDimension / 2
                 listOf(0.30f to 0.95f, 0.18f to 0.62f, 0.10f to 0.30f).forEachIndexed { i, (alpha, reach) ->
-                    drawCircle(Tone.Lamp.copy(alpha = alpha * awake), base * (1f + awake * ((0.10f + 0.05f * breath) * (3 - i) * 0.6f + loud * reach)))
+                    drawCircle(Tone.Light.copy(alpha = alpha * awake), base * (1f + awake * ((0.10f + 0.05f * breath) * (3 - i) * 0.6f + loud * reach)))
                 }
             }.pressable(shape = CircleShape, fill = fill) { if (listener.listening) listener.finish() else begin() }
                 .semantics { contentDescription = if (listener.listening) "Stop listening" else "Speak again" },
             Alignment.Center,
         ) {
             AnimatedContent(listener.listening, label = "mic icon") {
-                Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(32.dp), tint = if (it) Tone.OnLamp else Tone.Lamp)
+                Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(32.dp), tint = if (it) Tone.OnLight else Tone.Light)
             }
         }
     }

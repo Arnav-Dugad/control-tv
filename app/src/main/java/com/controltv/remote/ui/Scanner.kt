@@ -112,7 +112,7 @@ fun Scanner(onFound: (String) -> Unit, onClose: () -> Unit) {
         request?.let { CameraXViewfinder(it, Modifier.fillMaxSize()) }
         val breath by rememberInfiniteTransition(label = "breath").animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
         val caught by animateFloatAsState(if (found != null) 1f else 0f, spring(0.55f, 380f), label = "caught")
-        val ink by animateColorAsState(if (found != null) Tone.Good else Tone.Lamp, label = "frame")
+        val ink by animateColorAsState(if (found != null) Tone.Good else Tone.Light, label = "frame")
         if (allowed && !broken) Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
             val side = minOf(size.width, size.height) * 0.68f * (1f + 0.025f * breath * (1f - caught) - 0.16f * caught)
             val at = Offset((size.width - side) / 2, (size.height - side) / 2 - size.height * 0.04f)
